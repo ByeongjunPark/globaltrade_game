@@ -85,3 +85,9 @@ th:first-child,td:first-child{text-align:left}
 .trade-effects h4{margin:0 0 6px}
 summary{cursor:pointer;color:#204ea4;font-weight:700;padding:7px 0}
 .setup-note{padding:12px 16px;background:#fff2cb;border-radius:10px}
+.comparison-row{display:grid;grid-template-columns:minmax(7rem,.45fr) minmax(50px,1fr) 3.5rem;align-items:center;gap:10px;font-size:.92rem}
+.comparison-row strong{text-align:right}
+.comparison-track{height:15px;border-radius:14px;background:#e6eef8;overflow:hidden}
+.comparison-track>span{height:100%;display:block;border-radius:14px}
+.baseline-bar{background:#758cac}.result-bar{background:#2a62bd}
+.pill.negative{background:#faece6;color:#843820}

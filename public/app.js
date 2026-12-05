@@ -117,6 +117,29 @@ function scoreboard() {
       '</td><td>' + team.workers + '명</td><td>' + team.score + '</td>' +
       (team.gain === null ? '' : '<td>' + team.baseline + '</td><td><strong>' + (team.gain > 0 ? '+' : '') + team.gain + '</strong></td>') + '</tr>').join('') + '</tbody></table></div></section>';
 }
+const signedScore = value => (value > 0 ? '+' : '') + value;
+function groupAnalysis(id) {
+  const team = state.teams[id];
+  const maximum = Math.max(team.baseline, team.score, 1);
+  const bar = (label, score, kind) => '<div class="comparison-row"><span>' + label +
+    '</span><div class="comparison-track" aria-hidden="true"><span class="' + kind + '" style="width:' +
+    Math.round(score * 100 / maximum) + '%"></span></div><strong>' + score + '점</strong></div>';
+  return '<section class="card stack analysis-card"><div class="split"><h2>' + state.countries[id].name +
+    ' 모둠 결과</h2><span class="pill ' + (team.gain < 0 ? 'negative' : '') + '">자급자족 대비 ' + signedScore(team.gain) +
+    '점</span></div><div class="stack">' + bar('자급자족 최대', team.baseline, 'baseline-bar') + bar('실제 납품', team.score, 'result-bar') +
+    '</div><div class="scroll"><table><thead><tr><th>주문</th><th>자급자족 최대 계획</th><th>실제 납품</th></tr></thead><tbody>' +
+    Object.entries(state.orders).map(([key, order]) => '<tr><td>' + order.name + '</td><td>' + team.benchmark[key] +
+      '건</td><td>' + team.fulfilled[key] + '건</td></tr>').join('') +
+    '</tbody></table></div><small>같은 학생 수·시장 시간·시작 자원·원료 보충을 적용한 자급자족 최대 점수와 비교했어요. 차이에는 생산·납품 결정도 반영됩니다.</small></section>';
+}
+function teacherProgress() {
+  return '<section class="card stack"><h2>국가별 진행 상황</h2><div class="scroll"><table><thead><tr>' +
+    '<th>국가</th><th>입장</th><th>생산 중</th><th>완제품 생산</th><th>체결</th><th>납품 점수</th></tr></thead><tbody>' +
+    Object.entries(state.teams).map(([id, team]) => '<tr><td>' + state.countries[id].name + '</td><td>' +
+      team.workers + '/' + team.seats + '명</td><td>' + team.busy + '명</td><td>' +
+      Object.values(team.produced).reduce((sum, amount) => sum + amount, 0) + '개</td><td>' +
+      team.negotiations.settled + '건</td><td>' + team.score + '점</td></tr>').join('') + '</tbody></table></div></section>';
+}
 function teacher() {
   const joined = Object.values(state.teams).reduce((total, team) => total + team.workers, 0);
   const share = new URL('./', location.href);
@@ -127,7 +150,9 @@ function teacher() {
     state.code + '</h2></div><span class="pill">학생 ' + joined + '/' + state.size + '명</span></div><div class="row">' +
     (state.phase === 'waiting' ? '<button class="primary" data-action="start"' + (!joined ? ' disabled' : '') + '>시장 열기</button>' :
       state.phase === 'open' ? '<button class="secondary" data-action="close">시장 마감</button>' : '') +
-    '</div></section>' + scoreboard() + '<h2>세계 자원 지도</h2>' + countryCards() +
+    '</div></section>' + (state.phase === 'closed' ? scoreboard() + '<div class="grid">' +
+      Object.keys(state.teams).filter(id => state.teams[id].workers).map(groupAnalysis).join('') + '</div>' : teacherProgress()) +
+    '<h2>세계 자원 지도</h2>' + countryCards() +
     (state.trades.length ? '<h2>협상 기록</h2>' + state.trades.map(tradeCard).join('') : '') +
     '</div>' + activity() + '</div>';
 }
@@ -292,7 +317,7 @@ function student() {
   return '<div class="title"><div><p class="muted">' + safe(state.me.name) + ' · 인적 자원 ' + team.workers +
     '명</p><h1>' + state.countries[state.me.country].name + '</h1></div><span class="pill">납품 ' + team.score + '점</span></div>' +
     (state.phase === 'waiting' ? '<section class="card stack"><h2>시장 개장 대기 중</h2><p class="muted">개장하면 공장, 무역항, 납품처를 함께 이용할 수 있습니다.</p></section><div class="section">' +
-      countryCards() + '</div>' : state.phase === 'closed' ? scoreboard() + '<div class="stack section"><h2>우리 국가의 협상</h2>' + state.trades.map(tradeCard).join('') + '</div>' :
+      countryCards() + '</div>' : state.phase === 'closed' ? '<div class="stack">' + groupAnalysis(state.me.country) + scoreboard() + '</div><div class="stack section"><h2>우리 국가의 협상</h2>' + state.trades.map(tradeCard).join('') + '</div>' :
       '<nav class="tabs" aria-label="시장 메뉴">' + Object.entries({ factory: '공장', market: '무역항', delivery: '납품처', map: '자원 지도' }).map(([key, name]) =>
         '<button data-tab="' + key + '"' + (tab === key ? ' aria-current="page"' : '') + '>' + name +
         (key === 'market' && state.trades.some(trade => trade.status === 'pending' && trade.buyer === state.me.country) ? ' ●' : '') + '</button>').join('') +

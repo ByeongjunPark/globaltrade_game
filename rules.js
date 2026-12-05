@@ -50,8 +50,13 @@ export function settle(minimum, maximum, sellerStock, buyerStock, sellerLimit, b
   return { rate: sum / 200, give: count * giveUnit, take: count * takeUnit };
 }
 export function baseline(countryId, workers, time) {
+  return baselinePlan(countryId, workers, time).score;
+}
+
+export function baselinePlan(countryId, workers, time) {
   const country = countries[countryId];
-  if (!workers || !time) return 0;
+  const empty = { score: 0, living: 0, tech: 0 };
+  if (!workers || !time) return empty;
   const cotton = country.cotton + Math.floor(time / country.rates.cotton);
   const ore = country.ore + Math.floor(time / country.rates.ore);
   const candidates = [];
@@ -61,9 +66,11 @@ export function baseline(countryId, workers, time) {
     }
   }
   for (const { score, counts } of candidates.sort((a, b) => b.score - a.score)) {
-    if (canSchedule({ counts, times: country.seconds, resources: ['land', 'cotton', 'ore', 'ore'], stock: country, workers, time })) return score;
+    if (canSchedule({ counts, times: country.seconds, resources: ['land', 'cotton', 'ore', 'ore'], stock: country, workers, time })) {
+      return { score, living: counts[0], tech: counts[2] };
+    }
   }
-  return 0;
+  return empty;
 }
 
 // Search chronological work starts. Each worker can do one integer job at a time.

@@ -1,6 +1,6 @@
-import { goods, products, values, countries, inputs, orders, capacity, makeInventory, secondsFor, quote, settle, baseline } from './rules.js';
+import { goods, products, values, countries, inputs, orders, capacity, makeInventory, secondsFor, quote, settle, baselinePlan } from './rules.js';
 
-const token = () => crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().slice(0, 16);
+const token = () => [...crypto.getRandomValues(new Uint8Array(24))].map(byte => byte.toString(16).padStart(2, '0')).join('');
 const emptyProduction = () => Object.fromEntries(products.map(product => [product, 0]));
 const own = (object, key) => Object.hasOwn(object, key);
 function requireThat(condition, message, status = 400) {
@@ -64,13 +64,15 @@ function view(room, actor) {
   const teams = Object.fromEntries(Object.entries(room.teams).map(([id, team]) => {
     const workers = Object.values(room.players).filter(player => player.country === id);
     const score = Object.entries(team.fulfilled).reduce((sum, [order, count]) => sum + count * orders[order].points, 0);
-    const target = room.phase === 'closed' ? baseline(id, workers.length, room.playSeconds) : null;
+    const benchmark = room.phase === 'closed' ? baselinePlan(id, workers.length, room.playSeconds) : null;
     const produced = emptyProduction();
     for (const worker of workers) for (const product of products) produced[product] += worker.produced?.[product] || 0;
     return [id, {
       produced, seats: capacity(room.size, id), workers: workers.length, busy: workers.filter(player => player.job).length,
       stock: teacher || actor.country === id ? team.stock : null,
-      fulfilled: team.fulfilled, score, baseline: target, gain: target === null ? null : score - target,
+      fulfilled: team.fulfilled, score, benchmark, baseline: benchmark?.score ?? null,
+      gain: benchmark ? score - benchmark.score : null,
+      negotiations: teacher ? { settled: room.trades.filter(trade => trade.status === 'settled' && [trade.seller, trade.buyer].includes(id)).length } : undefined,
     }];
   }));
   return {
