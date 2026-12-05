@@ -1,6 +1,7 @@
-import { goods, products, countries, inputs, orders, capacity, makeInventory, secondsFor, quote, settle, baseline } from './rules.js';
+import { goods, products, values, countries, inputs, orders, capacity, makeInventory, secondsFor, quote, settle, baseline } from './rules.js';
 
 const token = () => crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().slice(0, 16);
+const emptyProduction = () => Object.fromEntries(products.map(product => [product, 0]));
 const own = (object, key) => Object.hasOwn(object, key);
 function requireThat(condition, message, status = 400) {
   if (!condition) throw Object.assign(new Error(message), { status });
@@ -23,10 +24,24 @@ function closeMarket(room, seconds) {
 function tick(room, now = Date.now()) {
   if (room.phase !== 'open') return;
   let changed = false;
+  const elapsed = Math.max(0, Math.floor((Math.min(now, room.ends) - room.started) / 1000));
+  for (const [id, team] of Object.entries(room.teams)) {
+    for (const [resource, interval] of Object.entries(countries[id].rates)) {
+      const generated = Math.floor(elapsed / interval);
+      const previous = team.generated?.[resource] || 0;
+      if (generated <= previous) continue;
+      team.generated ??= {};
+      team.generated[resource] = generated;
+      team.stock[resource] += generated - previous;
+      changed = true;
+    }
+  }
   for (const player of Object.values(room.players)) {
     if (!player.job || player.job.finish > Math.min(now, room.ends)) continue;
     const product = player.job.product;
     room.teams[player.country].stock[product]++;
+    player.produced ??= emptyProduction();
+    player.produced[product]++;
     player.job = null;
     changed = true;
   }
@@ -50,16 +65,18 @@ function view(room, actor) {
     const workers = Object.values(room.players).filter(player => player.country === id);
     const score = Object.entries(team.fulfilled).reduce((sum, [order, count]) => sum + count * orders[order].points, 0);
     const target = room.phase === 'closed' ? baseline(id, workers.length, room.playSeconds) : null;
+    const produced = emptyProduction();
+    for (const worker of workers) for (const product of products) produced[product] += worker.produced?.[product] || 0;
     return [id, {
-      seats: capacity(room.size, id), workers: workers.length, busy: workers.filter(player => player.job).length,
+      produced, seats: capacity(room.size, id), workers: workers.length, busy: workers.filter(player => player.job).length,
       stock: teacher || actor.country === id ? team.stock : null,
       fulfilled: team.fulfilled, score, baseline: target, gain: target === null ? null : score - target,
     }];
   }));
   return {
-    code: room.code, phase: room.phase, ends: room.ends, size: room.size, minutes: room.minutes, now: Date.now(),
-    me: teacher ? { teacher: true } : { country: actor.country, name: actor.name, job: actor.job },
-    teams, countries, goods, products, inputs, orders, events: room.events,
+    code: room.code, phase: room.phase, started: room.started, ends: room.ends, size: room.size, minutes: room.minutes, now: Date.now(),
+    me: teacher ? { teacher: true } : { country: actor.country, name: actor.name, job: actor.job, produced: actor.produced || emptyProduction() },
+    teams, countries, goods, products, values, inputs, orders, events: room.events,
     trades: room.trades.filter(trade => teacher || [trade.seller, trade.buyer].includes(actor.country))
       .slice(-50).reverse().map(trade => publicTrade(trade, actor.country, teacher)),
   };
@@ -99,7 +116,7 @@ function tradeAction(room, player, input) {
     const { buyer, give, take, limit } = input;
     const minimum = quote(input.rate);
     requireThat(own(countries, buyer) && buyer !== player.country, '상대국을 선택하세요.');
-    requireThat(own(goods, give) && own(goods, take) && give !== take, '서로 다른 두 품목을 선택하세요.');
+    requireThat(products.includes(give) && products.includes(take) && give !== take, '서로 다른 완제품 두 가지를 선택하세요.');
     requireThat(minimum && Number.isInteger(limit) && limit > 0 && limit <= stock[give], '교역비율과 내 수출 재고를 확인하세요.');
     requireThat(room.trades.filter(item => item.status === 'pending' && item.seller === player.country).length < 24, '보낸 제안에 대한 응답을 기다려 주세요.');
     room.trades.push({
@@ -110,6 +127,7 @@ function tradeAction(room, player, input) {
   }
   const trade = room.trades.find(item => item.id === input.id);
   requireThat(trade && trade.status === 'pending', '이미 종료된 협상입니다.', 409);
+  requireThat(products.includes(trade.give) && products.includes(trade.take), '현재 시장에서는 완제품만 교역할 수 있습니다.', 409);
   if (input.action === 'cancel') {
     requireThat(trade.seller === player.country, '이 제안을 취소할 권한이 없습니다.', 403);
     trade.status = 'cancelled';
@@ -158,17 +176,19 @@ function tradeAction(room, player, input) {
   stock[trade.give] += result.give;
   stock[trade.take] -= result.take;
   seller[trade.take] += result.take;
-  const twoProducts = products.includes(trade.give) && products.includes(trade.take);
+  const valueChange = result.take * values[trade.take] - result.give * values[trade.give];
   trade.effects = {
     seller: {
-      labor: twoProducts ? result.take * secondsFor(trade.seller, trade.take) - result.give * secondsFor(trade.seller, trade.give) : null,
+      labor: result.take * secondsFor(trade.seller, trade.take) - result.give * secondsFor(trade.seller, trade.give),
+      value: valueChange,
       delivery: deliverable(sellerTeam) - beforeSeller,
     },
     buyer: {
-      labor: twoProducts ? result.give * secondsFor(trade.buyer, trade.give) - result.take * secondsFor(trade.buyer, trade.take) : null,
+      labor: result.give * secondsFor(trade.buyer, trade.give) - result.take * secondsFor(trade.buyer, trade.take),
+      value: -valueChange,
       delivery: deliverable(buyerTeam) - beforeBuyer,
     },
-    resourceLimited: twoProducts && !bothCanProduce,
+    resourceLimited: !bothCanProduce,
   };
   event(room, countries[trade.seller].name + ' ↔ ' + countries[trade.buyer].name + ' · ' +
     goods[trade.give] + ' ' + result.give + ' ↔ ' + goods[trade.take] + ' ' + result.take);

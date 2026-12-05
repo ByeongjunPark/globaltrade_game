@@ -24,12 +24,12 @@ test('midpoint settlement uses exact whole goods and rejects unworkable offers',
 
 test('self-production baseline respects worker time, raw materials and orders', () => {
   assert.equal(baseline('br', 1, 114), 0);
-  assert.equal(baseline('br', 1, 115), 1);
-  assert.equal(baseline('br', 2, 65), 1);
-  assert.equal(baseline('br', 4, 35 * 60), 9);
+  assert.equal(baseline('br', 1, 115), 5);
+  assert.equal(baseline('br', 2, 65), 5);
+  assert.equal(baseline('br', 4, 35 * 60), 75);
 });
 
-test('HTTP play keeps workers distinct and resolves competing claims atomically', async () => {
+test('HTTP play keeps workers distinct and prohibits raw material deals', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'trade-test-'));
   const port = 19000 + Math.floor(Math.random() * 10000);
   const child = spawn(process.execPath, ['server.js'], { env: { ...process.env, PORT: String(port), TRADE_DATA_DIR: dir } });
@@ -50,26 +50,15 @@ test('HTTP play keeps workers distinct and resolves competing claims atomically'
     const { data: teacher } = await request('', { size: 18, minutes: 5 });
     const path = '/' + teacher.code;
     const joinTeam = async (country, name) => (await request(path + '/join', { country, name })).data.token;
-    const [br1, br2, jp, cl] = await Promise.all([joinTeam('br', 'B1'), joinTeam('br', 'B2'), joinTeam('jp', 'J1'), joinTeam('cl', 'C1')]);
+    const [br1, br2] = await Promise.all([joinTeam('br', 'B1'), joinTeam('br', 'B2'), joinTeam('jp', 'J1'), joinTeam('cl', 'C1')]);
     const action = (role, data) => request(path + '/action', data, role);
     assert.equal((await action(teacher.token, { action: 'start' })).data.teams.br.workers, 2);
     assert.equal((await action(br1, { action: 'produce', product: 'food' })).status, 200);
     assert.equal((await action(br1, { action: 'produce', product: 'fabric' })).status, 409);
     assert.equal((await action(br2, { action: 'produce', product: 'fabric' })).data.teams.br.busy, 2);
-    const offer = buyer => action(br1, { action: 'offer', buyer, give: 'cotton', take: 'ore', rate: '0.75', limit: 11 });
-    await offer('jp');
-    await offer('cl');
-    const jpTrade = (await request(path, null, jp)).data.trades[0];
-    const clTrade = (await request(path, null, cl)).data.trades[0];
-    assert.equal(jpTrade.minimum, null);
-    const answer = (role, trade) => action(role, { action: 'answer', id: trade.id, rate: '1.25', limit: 12 });
-    const responses = await Promise.all([answer(jp, jpTrade), answer(cl, clTrade)]);
-    assert.ok(responses.every(result => result.status === 200));
-    const dashboard = (await request(path, null, teacher.token)).data;
-    const received = dashboard.teams.jp.stock.cotton + dashboard.teams.cl.stock.cotton - 7;
-    assert.equal(received + dashboard.teams.br.stock.cotton, 11);
-    assert.ok(dashboard.teams.br.stock.cotton >= 0);
-    assert.equal((await answer(jp, jpTrade)).status, 409);
+    const offer = await action(br1, { action: 'offer', buyer: 'jp', give: 'cotton', take: 'ore', rate: '0.75', limit: 1 });
+    assert.equal(offer.status, 400);
+    assert.match(offer.data.error, /완제품/);
     assert.equal((await action(teacher.token, { action: 'close' })).data.phase, 'closed');
   } finally {
     child.kill();

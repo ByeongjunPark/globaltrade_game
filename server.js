@@ -37,6 +37,7 @@ const store = {
 const assets = {
   '/': ['../index.html', 'text/html'],
   '/public/style.css': ['style.css', 'text/css'],
+  '/rules.js': ['../rules.js', 'text/javascript'],
   '/public/frontier.js': ['frontier.js', 'text/javascript'],
   '/public/app.js': ['app.js', 'text/javascript'],
 };

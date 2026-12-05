@@ -2,18 +2,19 @@ export const goods = {
   cotton: '원면', ore: '광물', food: '식량', fabric: '직물', battery: '배터리', chip: '반도체',
 };
 export const products = ['food', 'fabric', 'battery', 'chip'];
+export const values = { food: 2, fabric: 3, battery: 4, chip: 6 };
 export const countries = {
-  br: { name: '브라질', mark: 'BR', note: '농업과 면화 공급', land: 12, cotton: 12, ore: 4, seconds: [50, 65, 110, 125] },
-  jp: { name: '일본', mark: 'JP', note: '반도체 관련 산업과 원료 수입', land: 5, cotton: 4, ore: 6, seconds: [95, 100, 75, 50] },
-  vn: { name: '베트남', mark: 'VN', note: '농업과 섬유 가공', land: 9, cotton: 5, ore: 4, seconds: [65, 45, 105, 120] },
-  kr: { name: '한국', mark: 'KR', note: '배터리와 반도체 제조', land: 5, cotton: 4, ore: 7, seconds: [100, 85, 50, 65] },
-  au: { name: '호주', mark: 'AU', note: '농업과 광물 수출', land: 11, cotton: 7, ore: 13, seconds: [55, 80, 95, 105] },
-  cl: { name: '칠레', mark: 'CL', note: '광물 생산과 수출', land: 6, cotton: 3, ore: 15, seconds: [80, 105, 85, 110] },
+  br: { rates: { cotton: 85, ore: 410 }, name: '브라질', mark: 'BR', note: '농업과 면화 공급', land: 12, cotton: 12, ore: 4, seconds: [50, 65, 110, 125] },
+  jp: { rates: { cotton: 330, ore: 420 }, name: '일본', mark: 'JP', note: '반도체 관련 산업과 원료 수입', land: 5, cotton: 4, ore: 6, seconds: [95, 100, 75, 50] },
+  vn: { rates: { cotton: 130, ore: 450 }, name: '베트남', mark: 'VN', note: '농업과 섬유 가공', land: 9, cotton: 5, ore: 4, seconds: [65, 45, 105, 120] },
+  kr: { rates: { cotton: 360, ore: 370 }, name: '한국', mark: 'KR', note: '배터리와 반도체 제조', land: 5, cotton: 4, ore: 7, seconds: [100, 85, 50, 65] },
+  au: { rates: { cotton: 150, ore: 95 }, name: '호주', mark: 'AU', note: '농업과 광물 수출', land: 11, cotton: 7, ore: 13, seconds: [55, 80, 95, 105] },
+  cl: { rates: { cotton: 390, ore: 65 }, name: '칠레', mark: 'CL', note: '광물 생산과 수출', land: 6, cotton: 3, ore: 15, seconds: [80, 105, 85, 110] },
 };
 export const inputs = { food: ['land', 1], fabric: ['cotton', 1], battery: ['ore', 1], chip: ['ore', 1] };
 export const orders = {
-  living: { name: '생활물자 세트', items: ['food', 'fabric'], points: 1, limit: 7 },
-  tech: { name: '전자기기 세트', items: ['battery', 'chip'], points: 1, limit: 7 },
+  living: { name: '생활물자 세트', items: ['food', 'fabric'], points: values.food + values.fabric, limit: 7 },
+  tech: { name: '전자기기 세트', items: ['battery', 'chip'], points: values.battery + values.chip, limit: 7 },
 };
 const headcounts = {
   18: [4, 3, 3, 3, 3, 2], 19: [4, 4, 3, 3, 3, 2], 20: [4, 4, 4, 3, 3, 2],
@@ -51,32 +52,49 @@ export function settle(minimum, maximum, sellerStock, buyerStock, sellerLimit, b
 export function baseline(countryId, workers, time) {
   const country = countries[countryId];
   if (!workers || !time) return 0;
+  const cotton = country.cotton + Math.floor(time / country.rates.cotton);
+  const ore = country.ore + Math.floor(time / country.rates.ore);
   const candidates = [];
-  for (let living = 0; living <= Math.min(orders.living.limit, country.land, country.cotton); living++) {
-    for (let tech = 0; tech <= Math.min(orders.tech.limit, Math.floor(country.ore / 2)); tech++) {
-      candidates.push({
-        score: living + tech,
-        jobs: country.seconds.flatMap((seconds, index) => Array(index < 2 ? living : tech).fill(seconds)).sort((a, b) => b - a),
-      });
+  for (let living = 0; living <= Math.min(orders.living.limit, country.land, cotton); living++) {
+    for (let tech = 0; tech <= Math.min(orders.tech.limit, Math.floor(ore / 2)); tech++) {
+      candidates.push({ score: living * orders.living.points + tech * orders.tech.points, counts: [living, living, tech, tech] });
     }
   }
-  for (const { score, jobs } of candidates.sort((a, b) => b.score - a.score)) {
-    if (jobs.reduce((a, b) => a + b, 0) > workers * time) continue;
-    const cache = new Set();
-    function place(index, remaining) {
-      if (index === jobs.length) return true;
-      const key = index + ':' + remaining.join(',');
-      if (cache.has(key)) return false;
-      cache.add(key);
-      for (let i = 0; i < remaining.length; i++) {
-        if (remaining[i] < jobs[index] || (i > 0 && remaining[i] === remaining[i - 1])) continue;
-        const next = [...remaining];
-        next[i] -= jobs[index];
-        if (place(index + 1, next.sort((a, b) => b - a))) return true;
-      }
-      return false;
-    }
-    if (place(0, Array(workers).fill(time))) return score;
+  for (const { score, counts } of candidates.sort((a, b) => b.score - a.score)) {
+    if (canSchedule({ counts, times: country.seconds, resources: ['land', 'cotton', 'ore', 'ore'], stock: country, workers, time })) return score;
   }
   return 0;
+}
+
+// Search chronological work starts. Each worker can do one integer job at a time.
+export function canSchedule({ counts, times, resources, stock, workers, time }) {
+  if (!workers) return counts.every(count => !count);
+  const totals = {};
+  for (const [index, resource] of resources.entries()) totals[resource] = (totals[resource] || 0) + counts[index];
+  if (Object.entries(totals).some(([resource, total]) => total > stock[resource] + Math.floor(time / (stock.rates?.[resource] || Infinity)))) return false;
+  const order = times.map((_, index) => index).sort((a, b) => times[b] - times[a]);
+  const failed = new Set();
+  function place(left, available, lastStart) {
+    if (left.every(count => !count)) return true;
+    const labor = left.reduce((sum, count, index) => sum + count * times[index], 0);
+    if (labor > available.reduce((sum, free) => sum + time - Math.max(lastStart, free), 0)) return false;
+    const key = left.join(',') + ':' + available.join(',') + ':' + lastStart;
+    if (failed.has(key)) return false;
+    failed.add(key);
+    for (const index of order) {
+      if (!left[index]) continue;
+      const resource = resources[index];
+      const used = totals[resource] - left.reduce((sum, count, slot) => sum + (resources[slot] === resource ? count : 0), 0);
+      const missing = used + 1 - stock[resource];
+      const release = missing > 0 ? missing * (stock.rates?.[resource] || Infinity) : 0;
+      const start = Math.max(available[0], lastStart, release);
+      const finish = start + times[index];
+      if (finish > time) continue;
+      const rest = [...left];
+      rest[index]--;
+      if (place(rest, [...available.slice(1), finish].sort((a, b) => a - b), start)) return true;
+    }
+    return false;
+  }
+  return place(counts, Array(workers).fill(0), 0);
 }

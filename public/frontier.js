@@ -1,24 +1,22 @@
-// One production slot per worker, with indivisible jobs and shared inputs.
+import { canSchedule } from '../rules.js';
+
 export function productionFrontier({ workers, seconds, xTime, yTime, xInput, yInput, stock }) {
   if (!workers) return [[0, 0]];
-  const [xResource, xAmount] = xInput;
-  const [yResource, yAmount] = yInput;
-  const xCap = Math.min(Math.floor(stock[xResource] / xAmount), workers * Math.floor(seconds / xTime));
-  const yCap = Math.min(Math.floor(stock[yResource] / yAmount), workers * Math.floor(seconds / yTime));
-  let attainable = new Map([[0, 0]]);
-  for (let worker = 0; worker < workers; worker++) {
-    const next = new Map();
-    for (const [xBefore, yBefore] of attainable) {
-      for (let x = 0; x <= Math.min(xCap - xBefore, Math.floor(seconds / xTime)); x++) {
-        const totalX = xBefore + x;
-        const remainingY = xResource === yResource
-          ? Math.floor((stock[yResource] - totalX * xAmount) / yAmount)
-          : yCap;
-        const y = Math.min(remainingY, yBefore + Math.floor((seconds - x * xTime) / yTime));
-        next.set(totalX, Math.max(next.get(totalX) ?? 0, y));
-      }
-    }
-    attainable = next;
+  const capacity = (input, duration) => {
+    const [resource, amount] = input;
+    const interval = stock.rates?.[resource] || Infinity;
+    return Math.min(Math.floor((stock[resource] + Math.floor(seconds / interval)) / amount),
+      workers * Math.floor(seconds / duration));
+  };
+  const xCap = capacity(xInput, xTime);
+  let highestY = capacity(yInput, yTime);
+  const points = [];
+  for (let x = 0; x <= xCap; x++) {
+    while (highestY >= 0 && !canSchedule({
+      counts: [x, highestY], times: [xTime, yTime], resources: [xInput[0], yInput[0]], stock, workers, time: seconds,
+    })) highestY--;
+    if (highestY < 0) break;
+    points.push([x, highestY]);
   }
-  return [...attainable].sort(([a], [b]) => a - b);
+  return points;
 }
