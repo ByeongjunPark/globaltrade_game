@@ -1,7 +1,26 @@
-import { goods, products, values, countries, inputs, orders, capacity, makeInventory, secondsFor, quote, settle, baselinePlan } from './rules.js';
+import { goods, products, values, countries, inputs, currentRules, originalRules, capacity, makeInventory, secondsFor, quote, settle, baselinePlan } from './rules.js';
 
 const token = () => [...crypto.getRandomValues(new Uint8Array(24))].map(byte => byte.toString(16).padStart(2, '0')).join('');
 const emptyProduction = () => Object.fromEntries(products.map(product => [product, 0]));
+const textEncoder = new TextEncoder();
+const sameBytes = (a, b) => {
+  if (a.length !== b.length) return false;
+  let difference = 0;
+  for (let i = 0; i < a.length; i++) difference |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return difference === 0;
+};
+const hex = buffer => [...new Uint8Array(buffer)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+const digest = async text => hex(await crypto.subtle.digest('SHA-256', textEncoder.encode(text)));
+async function teacherSignature(secret, message) {
+  const key = await crypto.subtle.importKey('raw', textEncoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hex(await crypto.subtle.sign('HMAC', key, textEncoder.encode(message)));
+}
+async function checkTeacherTicket(secret, ticket) {
+  if (!secret || typeof ticket !== 'string') return false;
+  const parts = /^(\d{13})\.([a-f0-9]{48})\.([a-f0-9]{64})$/.exec(ticket);
+  return Boolean(parts && Number(parts[1]) > Date.now() && sameBytes(parts[3], await teacherSignature(secret, parts[1] + '.' + parts[2])));
+}
+const roomRules = room => room.factory ? currentRules : originalRules;
 const own = (object, key) => Object.hasOwn(object, key);
 function requireThat(condition, message, status = 400) {
   if (!condition) throw Object.assign(new Error(message), { status });
@@ -24,6 +43,7 @@ function closeMarket(room, seconds) {
 function tick(room, now = Date.now()) {
   if (room.phase !== 'open') return;
   let changed = false;
+  const { countries, batchSize } = roomRules(room);
   const elapsed = Math.max(0, Math.floor((Math.min(now, room.ends) - room.started) / 1000));
   for (const [id, team] of Object.entries(room.teams)) {
     for (const [resource, interval] of Object.entries(countries[id].rates)) {
@@ -39,9 +59,9 @@ function tick(room, now = Date.now()) {
   for (const player of Object.values(room.players)) {
     if (!player.job || player.job.finish > Math.min(now, room.ends)) continue;
     const product = player.job.product;
-    room.teams[player.country].stock[product]++;
+    room.teams[player.country].stock[product] += batchSize;
     player.produced ??= emptyProduction();
-    player.produced[product]++;
+    player.produced[product] += batchSize;
     player.job = null;
     changed = true;
   }
@@ -61,10 +81,12 @@ function publicTrade(trade, country, teacher) {
 }
 function view(room, actor) {
   const teacher = Boolean(actor.teacher);
+  const rules = roomRules(room);
+  const { countries, orders, batchSize } = rules;
   const teams = Object.fromEntries(Object.entries(room.teams).map(([id, team]) => {
     const workers = Object.values(room.players).filter(player => player.country === id);
     const score = Object.entries(team.fulfilled).reduce((sum, [order, count]) => sum + count * orders[order].points, 0);
-    const benchmark = room.phase === 'closed' ? baselinePlan(id, workers.length, room.playSeconds) : null;
+    const benchmark = room.phase === 'closed' ? baselinePlan(id, workers.length, room.playSeconds, rules) : null;
     const produced = emptyProduction();
     for (const worker of workers) for (const product of products) produced[product] += worker.produced?.[product] || 0;
     return [id, {
@@ -76,9 +98,9 @@ function view(room, actor) {
     }];
   }));
   return {
-    code: room.code, phase: room.phase, started: room.started, ends: room.ends, size: room.size, minutes: room.minutes, now: Date.now(),
+    code: room.code, classroom: room.classroom, phase: room.phase, started: room.started, ends: room.ends, size: room.size, minutes: room.minutes, now: Date.now(),
     me: teacher ? { teacher: true } : { country: actor.country, name: actor.name, job: actor.job, produced: actor.produced || emptyProduction() },
-    teams, countries, goods, products, values, inputs, orders, events: room.events,
+    teams, countries, goods, products, values, inputs, orders, batchSize, events: room.events,
     trades: room.trades.filter(trade => teacher || [trade.seller, trade.buyer].includes(actor.country))
       .slice(-50).reverse().map(trade => publicTrade(trade, actor.country, teacher)),
   };
@@ -92,10 +114,10 @@ async function body(request) {
     return parsed;
   } catch { throw Object.assign(new Error('잘못된 요청입니다.'), { status: 400 }); }
 }
-function makeRoom(size, minutes) {
+function makeRoom(size, minutes, classroom) {
   const number = crypto.getRandomValues(new Uint32Array(1))[0];
   return {
-    code: String(100000 + number % 900000), size, minutes, phase: 'waiting',
+    code: String(100000 + number % 900000), size, minutes, classroom, factory: true, phase: 'waiting',
     teacher: token(), players: {}, trades: [], events: [],
     teams: Object.fromEntries(Object.entries(countries).map(([id, country]) => [id, {
       stock: makeInventory(country), fulfilled: { living: 0, tech: 0 },
@@ -108,12 +130,15 @@ function authenticate(room, request) {
   requireThat(own(room.players, key), '입장 정보를 다시 확인하세요.', 401);
   return room.players[key];
 }
-function deliverable(team) {
+function deliverable(team, orders) {
   return Object.entries(orders).reduce((sum, [name, order]) => sum +
     Math.min(order.limit - team.fulfilled[name], ...order.items.map(item => team.stock[item])), 0);
 }
 function tradeAction(room, player, input) {
   const stock = room.teams[player.country].stock;
+  const rules = roomRules(room);
+  const { orders, batchSize } = rules;
+  const workTime = (country, item) => secondsFor(country, item, rules);
   if (input.action === 'offer') {
     const { buyer, give, take, limit } = input;
     const minimum = quote(input.rate);
@@ -151,13 +176,13 @@ function tradeAction(room, player, input) {
   const canProduce = (country, inventory, item) => {
     if (!products.includes(item)) return false;
     const [resource, amount] = inputs[item];
-    return inventory[resource] >= amount && remaining >= secondsFor(country, item);
+    return inventory[resource] >= amount && remaining >= workTime(country, item);
   };
   const bothCanProduce = [trade.give, trade.take].every(item =>
     canProduce(trade.seller, seller, item) && canProduce(trade.buyer, stock, item));
   if (!result.reason && bothCanProduce) {
-    const gainForSeller = result.take * secondsFor(trade.seller, trade.take) > result.give * secondsFor(trade.seller, trade.give);
-    const gainForBuyer = result.take * secondsFor(trade.buyer, trade.take) < result.give * secondsFor(trade.buyer, trade.give);
+    const gainForSeller = result.take * workTime(trade.seller, trade.take) > result.give * workTime(trade.seller, trade.give);
+    const gainForBuyer = result.take * workTime(trade.buyer, trade.take) < result.give * workTime(trade.buyer, trade.give);
     if (!gainForSeller || !gainForBuyer) result.reason = '양국 모두의 기회비용 이익 조건을 충족하지 않음';
   }
   if (result.reason) {
@@ -172,8 +197,8 @@ function tradeAction(room, player, input) {
   trade.takeCount = result.take;
   const sellerTeam = room.teams[trade.seller];
   const buyerTeam = room.teams[trade.buyer];
-  const beforeSeller = deliverable(sellerTeam);
-  const beforeBuyer = deliverable(buyerTeam);
+  const beforeSeller = deliverable(sellerTeam, orders);
+  const beforeBuyer = deliverable(buyerTeam, orders);
   seller[trade.give] -= result.give;
   stock[trade.give] += result.give;
   stock[trade.take] -= result.take;
@@ -181,14 +206,14 @@ function tradeAction(room, player, input) {
   const valueChange = result.take * values[trade.take] - result.give * values[trade.give];
   trade.effects = {
     seller: {
-      labor: result.take * secondsFor(trade.seller, trade.take) - result.give * secondsFor(trade.seller, trade.give),
+      labor: (result.take * workTime(trade.seller, trade.take) - result.give * workTime(trade.seller, trade.give)) / batchSize,
       value: valueChange,
-      delivery: deliverable(sellerTeam) - beforeSeller,
+      delivery: deliverable(sellerTeam, orders) - beforeSeller,
     },
     buyer: {
-      labor: result.give * secondsFor(trade.buyer, trade.give) - result.take * secondsFor(trade.buyer, trade.take),
+      labor: (result.give * workTime(trade.buyer, trade.give) - result.take * workTime(trade.buyer, trade.take)) / batchSize,
       value: -valueChange,
-      delivery: deliverable(buyerTeam) - beforeBuyer,
+      delivery: deliverable(buyerTeam, orders) - beforeBuyer,
     },
     resourceLimited: !bothCanProduce,
   };
@@ -199,11 +224,13 @@ function transact(room, player, input) {
   const now = Date.now();
   requireThat(room.phase === 'open' && now < room.ends, '시장이 열려 있을 때 할 수 있습니다.', 409);
   const team = room.teams[player.country];
+  const rules = roomRules(room);
+  const { orders } = rules;
   if (input.action === 'produce') {
     const { product } = input;
     requireThat(products.includes(product), '생산 품목을 선택하세요.');
     requireThat(!player.job, '현재 맡은 작업을 완료해 주세요.', 409);
-    const finish = now + secondsFor(player.country, product) * 1000;
+    const finish = now + secondsFor(player.country, product, rules) * 1000;
     requireThat(finish <= room.ends, '마감 전에 완료할 시간이 부족합니다.');
     const [resource, count] = inputs[product];
     requireThat(team.stock[resource] >= count, '필요한 자원이 부족합니다.', 409);
@@ -212,17 +239,20 @@ function transact(room, player, input) {
   } else if (input.action === 'deliver') {
     requireThat(own(orders, input.order), '납품 주문을 선택하세요.');
     const order = orders[input.order];
-    requireThat(team.fulfilled[input.order] < order.limit && order.items.every(item => team.stock[item] > 0), '납품할 재고 또는 주문 수량이 부족합니다.', 409);
-    for (const item of order.items) team.stock[item]--;
-    team.fulfilled[input.order]++;
-    event(room, countries[player.country].name + ' · ' + order.name + ' 1건 납품');
+    const quantity = input.quantity === undefined ? 1 : Number(input.quantity);
+    requireThat(Number.isInteger(quantity) && quantity >= 1 &&
+      team.fulfilled[input.order] + quantity <= order.limit && order.items.every(item => team.stock[item] >= quantity),
+    '납품할 재고 또는 주문 수량이 부족합니다.', 409);
+    for (const item of order.items) team.stock[item] -= quantity;
+    team.fulfilled[input.order] += quantity;
+    event(room, countries[player.country].name + ' · ' + order.name + ' ' + quantity + '건 납품');
   } else {
     requireThat(['offer', 'answer', 'cancel', 'decline'].includes(input.action), '알 수 없는 작업입니다.');
     tradeAction(room, player, input);
   }
 }
 
-export async function gameApi(request, store, allowedOrigin) {
+export async function gameApi(request, store, allowedOrigin, teacherPassword) {
   const headers = new Headers({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', Vary: 'Origin' });
   const origin = request.headers.get('Origin');
   if (origin === allowedOrigin) {
@@ -237,12 +267,25 @@ export async function gameApi(request, store, allowedOrigin) {
 
   try {
     if (request.method === 'GET' && path === '/api/health') return send({ ready: true });
+    if (request.method === 'POST' && path === '/api/rooms/teacher-unlock') {
+      requireThat(teacherPassword, '교사 인증이 아직 설정되지 않았습니다.', 503);
+      const { password } = await body(request);
+      const correct = typeof password === 'string' && password.length <= 256 &&
+        sameBytes(await digest(password), await digest(teacherPassword));
+      requireThat(correct, '교사 비밀번호를 확인하세요.', 401);
+      const message = String(Date.now() + 60 * 60_000) + '.' + token();
+      return send({ ticket: message + '.' + await teacherSignature(teacherPassword, message) });
+    }
     if (request.method === 'POST' && path === '/api/rooms') {
       const input = await body(request);
+      requireThat(await checkTeacherTicket(teacherPassword, input.teacherTicket), '교사 인증을 완료해 주세요.', 401);
+      const name = typeof input.className === 'string' ? input.className.trim() : '';
+      requireThat([1, 2, 3].includes(input.grade) && name.length >= 1 && name.length <= 24, '학년과 1~24자의 학반명을 입력하세요.');
+      const classroom = { grade: input.grade, name };
       requireThat(Number.isInteger(input.size) && input.size >= 18 && input.size <= 24, '참여 인원은 18~24명입니다.');
       requireThat(Number.isInteger(input.minutes) && input.minutes >= 5 && input.minutes <= 50, '시장 운영 시간은 5~50분입니다.');
       for (let i = 0; i < 12; i++) {
-        const room = makeRoom(input.size, input.minutes);
+        const room = makeRoom(input.size, input.minutes, classroom);
         if (await store.insert(room)) return send({ code: room.code, token: room.teacher });
       }
       return send({ error: '입장 코드를 만들 수 없습니다. 다시 시도해 주세요.' }, 503);
@@ -261,7 +304,7 @@ export async function gameApi(request, store, allowedOrigin) {
       let result;
       if (reading) {
         if (route === 'join') {
-          result = { phase: room.phase, countries, seats: Object.fromEntries(Object.keys(countries).map(id => [
+          result = { phase: room.phase, classroom: room.classroom, countries: roomRules(room).countries, seats: Object.fromEntries(Object.keys(countries).map(id => [
             id, capacity(room.size, id) - Object.values(room.players).filter(player => player.country === id).length,
           ])) };
         } else result = view(room, authenticate(room, request));

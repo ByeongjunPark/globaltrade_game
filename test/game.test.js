@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { baseline, capacity, countries, quote, settle } from '../rules.js';
+import { baseline, baselinePlan, capacity, countries, currentRules, quote, settle } from '../rules.js';
 
 test('headcount plans allocate every student exactly once', () => {
   for (let size = 18; size <= 24; size++) {
@@ -27,12 +27,15 @@ test('self-production baseline respects worker time, raw materials and orders', 
   assert.equal(baseline('br', 1, 115), 5);
   assert.equal(baseline('br', 2, 65), 5);
   assert.equal(baseline('br', 4, 35 * 60), 75);
+  assert.deepEqual(baselinePlan('br', 1, 28, currentRules), { score: 25, living: 5, tech: 0 });
+  assert.deepEqual(baselinePlan('br', 1, 27, currentRules), { score: 0, living: 0, tech: 0 });
+  assert.equal(currentRules.orders.tech.limit, 50);
 });
 
 test('HTTP play keeps workers distinct and prohibits raw material deals', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'trade-test-'));
   const port = 19000 + Math.floor(Math.random() * 10000);
-  const child = spawn(process.execPath, ['server.js'], { env: { ...process.env, PORT: String(port), TRADE_DATA_DIR: dir } });
+  const child = spawn(process.execPath, ['server.js'], { env: { ...process.env, PORT: String(port), TRADE_DATA_DIR: dir, TRADE_TEACHER_PASSWORD: 'local-test-password' } });
   const url = 'http://localhost:' + port;
   async function request(path, data, token) {
     const response = await fetch(url + '/api/rooms' + path, {
@@ -47,8 +50,16 @@ test('HTTP play keeps workers distinct and prohibits raw material deals', async 
       try { await fetch(url); break; }
       catch { await new Promise(resolve => setTimeout(resolve, 50)); }
     }
-    const { data: teacher } = await request('', { size: 18, minutes: 5 });
+    const create = { size: 18, minutes: 5, grade: 2, className: '3반' };
+    assert.equal((await request('', create)).status, 401);
+    assert.equal((await request('/teacher-unlock', { password: 'incorrect' })).status, 401);
+    const { data: verified } = await request('/teacher-unlock', { password: 'local-test-password' });
+    assert.ok(verified.ticket);
+    assert.equal((await request('', { ...create, teacherTicket: verified.ticket.replace(/.$/, c => c === 'a' ? 'b' : 'a') })).status, 401);
+    assert.equal((await request('', { ...create, className: ' ', teacherTicket: verified.ticket })).status, 400);
+    const { data: teacher } = await request('', { ...create, teacherTicket: verified.ticket });
     const path = '/' + teacher.code;
+    assert.deepEqual((await request(path + '/join')).data.classroom, { grade: 2, name: '3반' });
     const joinTeam = async (country, name) => (await request(path + '/join', { country, name })).data.token;
     const [br1, br2] = await Promise.all([joinTeam('br', 'B1'), joinTeam('br', 'B2'), joinTeam('jp', 'J1'), joinTeam('cl', 'C1')]);
     const action = (role, data) => request(path + '/action', data, role);

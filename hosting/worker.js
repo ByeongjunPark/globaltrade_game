@@ -26,6 +26,6 @@ export default {
     if (request.method === 'GET' && new URL(request.url).pathname === '/api/health') {
       await env.ROOMS.head('health');
     }
-    return gameApi(request, roomStore(env.ROOMS), origin);
+    return gameApi(request, roomStore(env.ROOMS), origin, env.TRADE_TEACHER_PASSWORD);
   },
 };

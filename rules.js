@@ -16,6 +16,18 @@ export const orders = {
   living: { name: '생활물자 세트', items: ['food', 'fabric'], points: values.food + values.fabric, limit: 7 },
   tech: { name: '전자기기 세트', items: ['battery', 'chip'], points: values.battery + values.chip, limit: 7 },
 };
+const factoryCountries = Object.fromEntries(Object.entries(countries).map(([id, country]) => [
+  id, {
+    ...country,
+    seconds: country.seconds.map(seconds => Math.max(12, Math.round(seconds * 0.24))),
+    rates: Object.fromEntries(Object.entries(country.rates).map(([item, seconds]) => [
+      item, Math.round(seconds * 0.55),
+    ])),
+  },
+]));
+const factoryOrders = Object.fromEntries(Object.entries(orders).map(([id, order]) => [id, { ...order, limit: 50 }]));
+export const currentRules = { batchSize: 5, countries: factoryCountries, orders: factoryOrders };
+export const originalRules = { batchSize: 1, countries, orders };
 const headcounts = {
   18: [4, 3, 3, 3, 3, 2], 19: [4, 4, 3, 3, 3, 2], 20: [4, 4, 4, 3, 3, 2],
   21: [5, 4, 4, 3, 3, 2], 22: [5, 4, 4, 4, 3, 2], 23: [5, 5, 4, 4, 3, 2],
@@ -27,8 +39,8 @@ export function capacity(size, country) {
 export function makeInventory(country) {
   return { land: country.land, cotton: country.cotton, ore: country.ore, food: 0, fabric: 0, battery: 0, chip: 0 };
 }
-export function secondsFor(countryId, product) {
-  return countries[countryId].seconds[products.indexOf(product)];
+export function secondsFor(countryId, product, rules = originalRules) {
+  return rules.countries[countryId].seconds[products.indexOf(product)];
 }
 export function quote(value) {
   const input = String(value);
@@ -53,21 +65,22 @@ export function baseline(countryId, workers, time) {
   return baselinePlan(countryId, workers, time).score;
 }
 
-export function baselinePlan(countryId, workers, time) {
+export function baselinePlan(countryId, workers, time, rules = originalRules) {
+  const { countries, orders, batchSize } = rules;
   const country = countries[countryId];
   const empty = { score: 0, living: 0, tech: 0 };
   if (!workers || !time) return empty;
   const cotton = country.cotton + Math.floor(time / country.rates.cotton);
   const ore = country.ore + Math.floor(time / country.rates.ore);
   const candidates = [];
-  for (let living = 0; living <= Math.min(orders.living.limit, country.land, cotton); living++) {
-    for (let tech = 0; tech <= Math.min(orders.tech.limit, Math.floor(ore / 2)); tech++) {
-      candidates.push({ score: living * orders.living.points + tech * orders.tech.points, counts: [living, living, tech, tech] });
+  for (let living = 0; living <= Math.min(Math.floor(orders.living.limit / batchSize), country.land, cotton); living++) {
+    for (let tech = 0; tech <= Math.min(Math.floor(orders.tech.limit / batchSize), Math.floor(ore / 2)); tech++) {
+      candidates.push({ score: batchSize * (living * orders.living.points + tech * orders.tech.points), counts: [living, living, tech, tech] });
     }
   }
   for (const { score, counts } of candidates.sort((a, b) => b.score - a.score)) {
     if (canSchedule({ counts, times: country.seconds, resources: ['land', 'cotton', 'ore', 'ore'], stock: country, workers, time })) {
-      return { score, living: counts[0], tech: counts[2] };
+      return { score, living: batchSize * counts[0], tech: batchSize * counts[2] };
     }
   }
   return empty;

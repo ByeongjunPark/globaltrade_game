@@ -8,14 +8,18 @@ const pages = location.hostname.endsWith('.github.io');
 const apiOrigin = pages ? hostedOrigin : location.origin;
 const prefCode = new URLSearchParams(location.search).get('code') || '';
 const cssEscape = CSS.escape;
+const teacherEntry = document.body.dataset.entry === 'teacher';
+const sessionKey = teacherEntry ? 'trade-teacher-session' : 'trade-session';
+let teacherTicket;
 let session;
-try { session = JSON.parse(sessionStorage.getItem('trade-session')); } catch { session = null; }
+try { session = JSON.parse(sessionStorage.getItem(sessionKey)); } catch { session = null; }
 let state;
 let tab = 'factory';
 let lobby;
 let timer;
 let signature;
 let pending = false;
+let refreshing = false;
 let generation = 0;
 let clockOffset = 0;
 
@@ -64,24 +68,40 @@ function updateClock() {
 function storeSession(next) {
   generation++;
   session = next;
-  if (next) sessionStorage.setItem('trade-session', JSON.stringify(next));
-  else sessionStorage.removeItem('trade-session');
+  if (next) sessionStorage.setItem(sessionKey, JSON.stringify(next));
+  else sessionStorage.removeItem(sessionKey);
+}
+function classroomLabel(classroom) {
+  return classroom && classroom.grade && classroom.name ? classroom.grade + '학년 ' + safe(classroom.name) : '';
 }
 function landing() {
-  status.innerHTML = '';
-  root.innerHTML =
-    '<section class="hero"><div class="eyebrow">고등학교 통합사회</div><h1>세계 무역항</h1><p>자원을 확보하고, 공장을 운영하고, 다른 나라와 교역하세요.</p></section>' +
-    (pages && !apiOrigin ? '<p class="setup-note section" role="status">게임 서버 연결을 준비하고 있습니다.</p>' : '') +
-    '<div class="grid section"><section class="card stack"><div class="card-title"><h2>학생 입장</h2></div>' +
-    '<form data-form="lookup"><label>수업 코드<input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required value="' + safe(lobby?.code || prefCode) + '"></label><button class="primary">국가 선택</button></form>' +
-    (lobby ? '<form data-form="join"><label>국가<select name="country" required><option value="">국가를 선택하세요</option>' +
+  document.body.classList.remove('playing');
+  status.innerHTML = teacherEntry
+    ? '<a class="header-link" href="../">학생 입장 화면</a>'
+    : '<a class="header-link" href="./teacher/">교사 화면</a>';
+  const teacherForm = teacherTicket ?
+    '<form data-form="create" class="stack"><div class="two"><label>학년<select name="grade" required><option value="">학년 선택</option>' +
+      '<option value="1">1학년</option><option value="2">2학년</option><option value="3">3학년</option></select></label>' +
+      '<label>학반명<input name="className" maxlength="24" placeholder="예: 3반" required></label></div>' +
+      '<div class="two"><label>참여 학생 수<input type="number" name="size" value="24" min="18" max="24" required></label>' +
+      '<label>시장 운영 시간 (분)<input type="number" name="minutes" value="35" min="5" max="50" required></label></div>' +
+      '<button class="primary">새 수업 만들기</button></form>' :
+    '<form data-form="unlock"><label>교사 비밀번호<input name="password" type="password" maxlength="256" autocomplete="current-password" required></label>' +
+      '<button class="primary">교사 인증</button></form>';
+  const studentForm = '<form data-form="lookup"><label>수업 코드<input class="code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"' +
+    ' placeholder="6자리 숫자" required value="' + safe(lobby?.code || prefCode) + '"></label><button class="primary">국가 선택</button></form>' +
+    (lobby ? '<form data-form="join">' + (lobby.classroom ? '<span class="pill">' + classroomLabel(lobby.classroom) + '</span>' : '') +
+      '<label>내가 맡은 나라<select name="country" required><option value="">국가를 선택하세요</option>' +
       Object.entries(lobby.countries).map(([id, country]) => '<option value="' + id + '"' + (lobby.seats[id] < 1 ? ' disabled' : '') + '>' +
         country.name + ' · ' + lobby.seats[id] + '자리</option>').join('') +
-      '</select></label><label>별명<input name="name" maxlength="16" required autocomplete="off"></label><button class="primary">수업에 입장</button></form>' : '') +
-    '</section><section class="card stack"><h2>교사</h2>' +
-    '<form data-form="create"><div class="two"><label>참여 학생 수<input type="number" name="size" value="24" min="18" max="24" required></label>' +
-    '<label>시장 운영 시간 (분)<input type="number" name="minutes" value="35" min="5" max="50" required></label></div>' +
-    '<button class="secondary">새 수업 만들기</button></form></section></div>';
+      '</select></label><label>별명<input name="name" maxlength="16" required autocomplete="off"></label><button class="primary">수업에 입장</button></form>' : '');
+  root.innerHTML =
+    '<section class="hero harbor-hero"><div class="hero-copy"><div class="eyebrow">고등학교 통합사회</div><h1>세계 무역항</h1><p>' +
+    (teacherEntry ? '학급의 자유시장을 열고 진행 상황을 확인하세요.' : '공장을 가동하고, 항구에서 거래하세요.') +
+    '</p></div>' + harborScene() + '</section>' +
+    (pages && !apiOrigin ? '<p class="setup-note section" role="status">게임 서버 연결을 준비하고 있습니다.</p>' : '') +
+    '<section class="card stack section entry-card"><h2>' + (teacherEntry ? (teacherTicket ? '수업 만들기' : '교사 인증') : '수업에 입장하기') +
+    '</h2>' + (teacherEntry ? teacherForm : studentForm) + '</section>';
 }
 function metrics(stock) {
   return '<div class="metrics">' + Object.entries(stock).map(([key, value]) =>
@@ -142,9 +162,9 @@ function teacherProgress() {
 }
 function teacher() {
   const joined = Object.values(state.teams).reduce((total, team) => total + team.workers, 0);
-  const share = new URL('./', location.href);
+  const share = new URL(teacherEntry ? '../' : './', location.href);
   share.searchParams.set('code', state.code);
-  return '<div class="title"><div><p class="muted">수업 운영</p><h1>세계 무역항</h1></div>' +
+  return '<div class="title"><div><p class="muted">수업 운영</p><h1>' + (classroomLabel(state.classroom) || '세계 무역항') + '</h1></div>' +
     '<button class="secondary" data-copy="' + safe(share) + '">학생 입장 링크 복사</button></div>' +
     '<div class="layout"><div class="stack"><section class="card stack"><div class="split"><div><p class="muted">수업 코드</p><h2 class="code">' +
     state.code + '</h2></div><span class="pill">학생 ' + joined + '/' + state.size + '명</span></div><div class="row">' +
@@ -156,20 +176,36 @@ function teacher() {
     (state.trades.length ? '<h2>협상 기록</h2>' + state.trades.map(tradeCard).join('') : '') +
     '</div>' + activity() + '</div>';
 }
+function harborScene() {
+  return '<div class="harbor-scene" aria-hidden="true"><i class="harbor-water"></i><i class="harbor-quay"></i>' +
+    '<i class="harbor-crane"><b></b></i><i class="harbor-ship"><b></b><b></b><b></b></i>' +
+    '<i class="harbor-cargo cargo-one"></i><i class="harbor-cargo cargo-two"></i><i class="harbor-cargo cargo-three"></i></div>';
+}
+const lineNames = { food: '농장', fabric: '직물 공장', battery: '배터리 공장', chip: '반도체 공장' };
+function lineArt(item) {
+  return '<div class="line-art art-' + item + '" aria-hidden="true"><span class="art-ground"></span>' +
+    '<span class="art-object"><i></i><i></i><i></i></span><span class="art-belt"><i></i><i></i><i></i></span></div>';
+}
 function factory() {
   const { country: id, job } = state.me;
   const stock = state.teams[id].stock;
   const country = state.countries[id];
-  return '<div class="stack">' + (job ? '<section class="card stack"><div class="split"><h2>' + state.goods[job.product] +
-    ' 생산 중</h2><span id="work-seconds"></span></div><progress id="worker-progress" max="' +
-    country.seconds[state.products.indexOf(job.product)] + '" value="0"></progress></section>' : '') +
-    '<div class="grid">' + state.products.map((key, index) => {
+  const batch = state.batchSize || 1;
+  return '<div class="stack"><div class="factory-heading split"><h2>생산라인</h2><p>한 번에 한 작업 · 작업당 ' + batch + '개</p></div>' +
+    (job ? '<section class="card stack running-job"><div class="split"><h2>' + state.goods[job.product] +
+      ' 생산 중</h2><span class="pill" id="work-seconds"></span></div><progress aria-label="생산 진행률" id="worker-progress" max="' +
+      country.seconds[state.products.indexOf(job.product)] + '" value="0"></progress><small>완성되면 공동 창고에 ' +
+      batch + '개가 들어갑니다.</small></section>' : '') +
+    '<div class="factory-grid">' + state.products.map((key, index) => {
       const [resource, count] = state.inputs[key];
       const short = stock[resource] < count;
-      return '<article class="card stack"><div class="split"><h3>' + state.goods[key] + '</h3><span class="pill">' +
-        country.seconds[index] + '초 · ' + state.values[key] + '점</span></div><span class="muted">' + (state.goods[resource] || '농지') + ' ' + count +
-        ' 사용</span><button class="primary" data-action="produce" data-product="' + key + '"' +
-        (job || short ? ' disabled' : '') + '>' + (short ? '자원 부족' : '생산 시작') + '</button></article>';
+      const running = job?.product === key;
+      return '<article class="line-card line-' + key + (running ? ' line-running' : '') + '">' + lineArt(key) +
+        '<div class="line-body stack"><div class="split"><h3>' + lineNames[key] + '</h3><span class="pill">' +
+        country.seconds[index] + '초</span></div><div class="line-details"><strong>' + state.goods[key] + ' +' + batch +
+        '</strong><span>창고 ' + stock[key] + '개</span></div><small>' + (state.goods[resource] || '농지') + ' ' + count +
+        ' 사용 · 개당 ' + state.values[key] + '점</small><button class="primary" data-action="produce" data-product="' + key + '"' +
+        (job || short ? ' disabled' : '') + '>' + (running ? '가동 중' : short ? '자원 부족' : batch + '개 생산') + '</button></div></article>';
     }).join('') + '</div></div>';
 }
 function options(items, selected = '') {
@@ -179,7 +215,9 @@ function rateLabel(give, take) {
   return state.goods[give] + ' 1개당 ' + state.goods[take];
 }
 function rateInput(label) {
-  return '<label>' + label + '<input name="rate" type="number" inputmode="decimal" min=".01" max="20" step=".01" placeholder="1.25" required></label>';
+  return '<div class="stack fee-field"><label>' + label + '<input name="rate" type="number" inputmode="decimal" min=".01" max="20" step=".01" placeholder="예: 1.25" required></label>' +
+    '<div class="quote-choices" aria-label="자주 쓰는 비율">' + [0.5, 0.75, 1, 1.25, 1.5, 2].map(rate =>
+      '<button type="button" class="secondary compact" data-rate="' + rate + '">' + rate + '</button>').join('') + '</div></div>';
 }
 function comparison(give, take, seller, buyer) {
   const a = state.products.indexOf(give);
@@ -204,7 +242,7 @@ function frontierCard(give, take, seller, buyer) {
       points: productionFrontier({
         workers, seconds: 300, xTime: seconds[x], yTime: seconds[y],
         xInput: state.inputs[give], yInput: state.inputs[take], stock: { land, cotton, ore, rates },
-      }),
+      }).map(([a, b]) => [a * (state.batchSize || 1), b * (state.batchSize || 1)]),
     };
   });
   const maxX = Math.max(1, ...pair.flatMap(country => country.points.map(([value]) => value)));
@@ -244,7 +282,7 @@ function effectsCard(trade) {
   if (!trade.effects) return '';
   const signed = value => (value > 0 ? '+' : '') + value;
   const labor = value => value === null ? '—' : value === 0 ? '변화 없음' :
-    Math.abs(value) + '초 ' + (value > 0 ? '절약' : '추가');
+    Math.abs(value).toLocaleString('ko-KR', { maximumFractionDigits: 2 }) + '초 ' + (value > 0 ? '절약' : '추가');
   return '<div class="trade-effects"><h4>이번 거래로 무엇이 달라졌나요?</h4><div class="scroll">' +
     '<table><thead><tr><th>국가</th><th>물품 가치</th><th>자체 생산 대비 노동</th><th>지금 납품 가능</th></tr></thead><tbody>' +
     ['seller', 'buyer'].map(side => {
@@ -273,35 +311,54 @@ function tradeCard(trade) {
     (trade.reason ? '<p>' + safe(trade.reason) + (trade.giveUnit ? ' · 최소 묶음 ' + trade.giveUnit + ':' + trade.takeUnit : '') + '</p>' : '') +
     (actionable && recipient ? '<form data-form="answer" data-id="' + trade.id + '"><div class="two">' +
       rateInput(rateLabel(trade.give, trade.take) + ' 최대') + '<label>받을 ' + state.goods[trade.give] +
-      ' 최대 수량<input name="limit" type="number" min="1" max="100" value="4" required></label></div>' +
+      ' 최대 수량<input name="limit" type="number" min="1" max="100" value="' + (state.batchSize || 1) + '" required></label></div>' +
+      '<small>우리 창고에 줄 ' + state.goods[trade.take] + ' ' + state.teams[state.me.country].stock[trade.take] +
+      '개가 있습니다. 상대의 최소 비율은 제출 후 공개됩니다.</small>' +
       '<div class="row"><button class="primary">제안 제출</button><button type="button" class="secondary" data-action="decline" data-id="' +
       trade.id + '">거절</button></div></form>' : '') +
     (actionable && !recipient ? '<div><button class="secondary compact" data-action="cancel" data-id="' + trade.id + '">제안 취소</button></div>' : '') +
     '</article>';
 }
+function offerSummary(give, take) {
+  const stock = state.teams[state.me.country].stock[give];
+  return '<div><span>내가 보낼 제품</span><strong>' + state.goods[give] + '</strong><small>창고 ' + stock +
+    '개 · 개당 ' + state.values[give] + '점</small></div><b aria-hidden="true">⇄</b><div><span>내가 받을 제품</span><strong>' +
+    state.goods[take] + '</strong><small>개당 ' + state.values[take] + '점</small></div>';
+}
 function market() {
   const choices = Object.fromEntries(Object.entries(state.countries).filter(([id]) => id !== state.me.country && state.teams[id].workers > 0)
     .map(([id, country]) => [id, country.name]));
   const buyer = Object.keys(choices)[0];
+  const stock = state.teams[state.me.country].stock;
+  const give = [...state.products].reverse().find(item => stock[item] > 0) || 'chip';
+  const take = give === 'battery' ? 'chip' : 'battery';
+  const incoming = state.trades.filter(trade => trade.status === 'pending' && trade.buyer === state.me.country);
+  const history = state.trades.filter(trade => !incoming.includes(trade));
   const finishedGoods = Object.fromEntries(state.products.map(item => [item, state.goods[item] + ' · ' + state.values[item] + '점']));
-  return '<div class="stack">' + (buyer ? '<section class="card stack"><h2>새 교역 제안</h2><form data-form="offer">' +
+  return '<div class="stack">' +
+    (incoming.length ? '<div class="split"><h2>받은 제안</h2><span class="pill incoming-count">' + incoming.length + '건 대기</span></div>' +
+      incoming.map(tradeCard).join('') : '') +
+    (buyer ? '<section class="card stack market-form"><div><h2>새 교역 제안</h2><p class="muted">상대와 제품을 고르고 받아들일 조건을 제시하세요.</p></div><form data-form="offer">' +
     '<label>상대국<select name="buyer">' + options(choices) + '</select></label><div class="two"><label>내가 줄 제품<select name="give">' +
-    options(finishedGoods, 'chip') + '</select></label><label>내가 받을 제품<select name="take">' + options(finishedGoods, 'battery') +
-    '</select></label></div><div class="two">' + rateInput(rateLabel('chip', 'battery') + ' 최소') +
-    '<label>줄 수 있는 최대 수량<input name="limit" type="number" min="1" value="2" required></label></div><small data-compare>' +
-    comparison('chip', 'battery', state.me.country, buyer) + '</small><div data-frontier>' +
-    frontierCard('chip', 'battery', state.me.country, buyer) + '</div><button class="primary">상대국에 제안</button></form></section>' : '') +
-    '<h2>우리 국가의 협상</h2>' + (state.trades.map(tradeCard).join('') || '<p class="muted">아직 협상이 없습니다.</p>') + '</div>';
+    options(finishedGoods, give) + '</select></label><label>내가 받을 제품<select name="take">' + options(finishedGoods, take) +
+    '</select></label></div><div class="exchange-strip" data-exchange>' + offerSummary(give, take) + '</div><div class="two">' +
+    rateInput(rateLabel(give, take) + ' 최소') + '<label>줄 수 있는 최대 수량<input name="limit" type="number" min="1" max="' +
+    stock[give] + '" value="' + Math.min(stock[give], state.batchSize || 1) + '" required></label></div><small data-compare>' +
+    comparison(give, take, state.me.country, buyer) + '</small><div data-frontier>' +
+    frontierCard(give, take, state.me.country, buyer) + '</div><button class="primary"' + (!stock[give] ? ' disabled' : '') + '>상대국에 제안</button></form></section>' :
+    '<section class="card"><p>다른 나라 학생이 입장하면 제안할 수 있습니다.</p></section>') +
+    '<h2>보낸 제안과 거래 기록</h2>' + (history.map(tradeCard).join('') || '<p class="muted">기록된 협상이 없습니다.</p>') + '</div>';
 }
 function delivery() {
   const team = state.teams[state.me.country];
-  return '<div class="grid">' + Object.entries(state.orders).map(([id, order]) =>
-    '<article class="card stack"><div class="split"><h3>' + order.name + '</h3><span class="pill">' + order.points + '점</span></div><p>' +
-    order.items.map(item => state.goods[item] + ' 1개').join(' + ') + '</p><small>납품 ' + team.fulfilled[id] + '/' + order.limit +
-    ' · 지금 ' + Math.min(order.limit - team.fulfilled[id], ...order.items.map(item => team.stock[item])) +
-    '건 가능</small><button class="primary" data-action="deliver" data-order="' + id + '"' +
-    (team.fulfilled[id] >= order.limit || order.items.some(item => !team.stock[item]) ? ' disabled' : '') +
-    '>1건 납품</button></article>').join('') + '</div>';
+  return '<div class="grid">' + Object.entries(state.orders).map(([id, order]) => {
+    const count = Math.min(order.limit - team.fulfilled[id], ...order.items.map(item => team.stock[item]));
+    return '<article class="card stack"><div class="split"><h3>' + order.name + '</h3><span class="pill">세트당 ' +
+      order.points + '점</span></div><p>' + order.items.map(item => state.goods[item] + ' 1개').join(' + ') + '</p><small>납품 ' +
+      team.fulfilled[id] + '/' + order.limit + ' · 지금 ' + count + '건 가능</small><button class="primary" data-action="deliver" data-order="' +
+      id + '" data-quantity="' + count + '"' + (count ? '' : ' disabled') + '>' +
+      (count ? count + '건 한꺼번에 납품' : '납품할 재고 부족') + '</button></article>';
+  }).join('') + '</div>';
 }
 function warehouse(team) {
   return '<section class="card stack"><h2>우리 나라 공동 창고</h2>' + metrics(team.stock) +
@@ -314,18 +371,23 @@ function warehouse(team) {
 }
 function student() {
   const team = state.teams[state.me.country];
-  return '<div class="title"><div><p class="muted">' + safe(state.me.name) + ' · 인적 자원 ' + team.workers +
-    '명</p><h1>' + state.countries[state.me.country].name + '</h1></div><span class="pill">납품 ' + team.score + '점</span></div>' +
+  const country = state.countries[state.me.country];
+  const incoming = state.trades.filter(trade => trade.status === 'pending' && trade.buyer === state.me.country).length;
+  return '<div class="title nation-header"><div class="row"><span class="tag nation-tag">' + country.mark +
+    '</span><div><h1>' + country.name + '</h1><p class="muted">' +
+    (state.classroom ? classroomLabel(state.classroom) + ' · ' : '') + safe(state.me.name) + ' · 인적 자원 ' + team.workers +
+    '명</p></div></div><span class="pill nation-score">납품 ' + team.score + '점</span></div>' +
     (state.phase === 'waiting' ? '<section class="card stack"><h2>시장 개장 대기 중</h2><p class="muted">개장하면 공장, 무역항, 납품처를 함께 이용할 수 있습니다.</p></section><div class="section">' +
       countryCards() + '</div>' : state.phase === 'closed' ? '<div class="stack">' + groupAnalysis(state.me.country) + scoreboard() + '</div><div class="stack section"><h2>우리 국가의 협상</h2>' + state.trades.map(tradeCard).join('') + '</div>' :
       '<nav class="tabs" aria-label="시장 메뉴">' + Object.entries({ factory: '공장', market: '무역항', delivery: '납품처', map: '자원 지도' }).map(([key, name]) =>
         '<button data-tab="' + key + '"' + (tab === key ? ' aria-current="page"' : '') + '>' + name +
-        (key === 'market' && state.trades.some(trade => trade.status === 'pending' && trade.buyer === state.me.country) ? ' ●' : '') + '</button>').join('') +
+        (key === 'market' && incoming ? ' <span class="tab-count" aria-label="새 제안 ' + incoming + '건">' + incoming + '</span>' : '') + '</button>').join('') +
       '</nav><div class="layout"><div>' + ({ factory, market, delivery, map: countryCards }[tab])() +
       '</div><aside class="stack">' + warehouse(team) + activity() + '</aside></div>');
 }
 function render(force = false) {
   if (!state) return landing();
+  document.body.classList.toggle('playing', !state.me.teacher);
   status.innerHTML = '<div class="row"><span class="pill">' +
     (state.phase === 'open' ? '개장 · <span id="clock" class="timer"></span>' : state.phase === 'closed' ? '시장 마감' : '개장 대기 · ' + state.code) +
     '</span><button class="secondary compact" data-leave>나가기</button></div>';
@@ -360,14 +422,21 @@ function render(force = false) {
 }
 function refreshOffer(form) {
   if (form.dataset.form !== 'offer') return;
-  const { give, take, buyer, rate } = form.elements;
+  const { give, take, buyer, rate, limit } = form.elements;
   if (!give.value || !take.value || !buyer.value) return;
+  const stock = state.teams[state.me.country].stock[give.value];
+  limit.max = String(stock);
+  if (stock && (!Number(limit.value) || Number(limit.value) > stock)) limit.value = String(Math.min(stock, state.batchSize || 1));
+  const submit = form.querySelector('button:not([type])');
+  submit.disabled = !stock || give.value === take.value;
   rate.labels[0].firstChild.nodeValue = rateLabel(give.value, take.value) + ' 최소';
+  form.querySelector('[data-exchange]').innerHTML = offerSummary(give.value, take.value);
   form.querySelector('[data-compare]').textContent = comparison(give.value, take.value, state.me.country, buyer.value);
   form.querySelector('[data-frontier]').innerHTML = frontierCard(give.value, take.value, state.me.country, buyer.value);
 }
 async function refresh() {
-  if (!session || pending) return;
+  if (!session || pending || refreshing) return;
+  refreshing = true;
   const current = generation;
   try {
     const next = await api('/' + session.code);
@@ -383,6 +452,8 @@ async function refresh() {
       render();
     }
     notify(error.message, true);
+  } finally {
+    refreshing = false;
   }
 }
 async function withRequest(button, callback) {
@@ -405,7 +476,7 @@ function act(action, payload = {}) {
   });
 }
 document.addEventListener('change', event => {
-  if (event.target.form) refreshOffer(event.target.form);
+  if (['give', 'take', 'buyer'].includes(event.target.name) && event.target.form) refreshOffer(event.target.form);
 });
 document.addEventListener('submit', event => {
   const form = event.target;
@@ -421,11 +492,30 @@ document.addEventListener('submit', event => {
         landing();
         return;
       }
+      case 'unlock': {
+        const result = await api('/teacher-unlock', { password: values.password });
+        teacherTicket = result.ticket;
+        landing();
+        root.querySelector('[name=grade]')?.focus();
+        return;
+      }
       case 'join':
       case 'create': {
-        const next = form.dataset.form === 'join' ?
-          await api('/' + lobby.code + '/join', values) :
-          await api('', { size: Number(values.size), minutes: Number(values.minutes) });
+        let next;
+        try {
+          next = form.dataset.form === 'join'
+            ? await api('/' + lobby.code + '/join', values)
+            : await api('', {
+              teacherTicket, grade: Number(values.grade), className: values.className,
+              size: Number(values.size), minutes: Number(values.minutes),
+            });
+        } catch (error) {
+          if (form.dataset.form === 'create' && error.status === 401) {
+            teacherTicket = undefined;
+            landing();
+          }
+          throw error;
+        }
         storeSession(next);
         state = await api('/' + next.code);
         clockOffset = state.now - Date.now();
@@ -440,8 +530,12 @@ document.addEventListener('submit', event => {
 document.addEventListener('click', async event => {
   const button = event.target.closest('button');
   if (!button) return;
-  const { tab: selected, action, copy, leave, ...payload } = button.dataset;
-  if (selected) {
+  const { tab: selected, action, copy, leave, rate, ...payload } = button.dataset;
+  if (rate !== undefined && button.form?.elements.rate) {
+    const field = button.form.elements.rate;
+    field.value = rate;
+    field.focus();
+  } else if (selected) {
     tab = selected;
     render(true);
   } else if (copy) {
@@ -458,6 +552,13 @@ document.addEventListener('click', async event => {
     withRequest(button, () => act(action, payload));
   }
 });
-if (session) refresh(); else landing();
+if (session) refresh();
+else {
+  landing();
+  if (!teacherEntry && /^[0-9]{6}$/.test(prefCode)) {
+    const lookup = root.querySelector('[data-form=lookup]');
+    lookup.requestSubmit();
+  }
+}
 setInterval(refresh, 1200);
 setInterval(updateClock, 300);

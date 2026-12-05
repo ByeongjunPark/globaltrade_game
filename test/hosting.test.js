@@ -13,7 +13,7 @@ test('frontier respects individual worker time and a shared stock cap', () => {
 
 test('hosted API allows Pages requests and persists classroom state', async () => {
   const objects = new Map();
-  const env = { ROOMS: {
+  const env = { TRADE_TEACHER_PASSWORD: 'worker-test-password', ROOMS: {
     head: async key => objects.get(key) ?? null,
     get: async key => {
       const value = objects.get(key);
@@ -35,7 +35,11 @@ test('hosted API allows Pages requests and persists classroom state', async () =
   const preflight = await call('/api/rooms', { method: 'OPTIONS' });
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), origin);
-  const room = await (await call('/api/rooms', { method: 'POST', body: JSON.stringify({ size: 18, minutes: 5 }) })).json();
+  const unlock = await call('/api/rooms/teacher-unlock', { method: 'POST', body: JSON.stringify({ password: 'worker-test-password' }) });
+  const { ticket } = await unlock.json();
+  const room = await (await call('/api/rooms', { method: 'POST', body: JSON.stringify({
+    teacherTicket: ticket, grade: 1, className: '실습 1반', size: 18, minutes: 5,
+  }) })).json();
   assert.match(room.code, /^\d{6}$/);
   const path = '/api/rooms/' + room.code;
   const post = (route, payload, key) => call(path + route, {
@@ -57,25 +61,29 @@ test('hosted API allows Pages requests and persists classroom state', async () =
   fixture.started -= 380_000;
   fixture.ends += 120_000;
   fixture.players[kr1.token].job.finish = fixture.players[kr2.token].job.finish = Date.now() - 1;
-  fixture.teams.jp.stock.chip = 2;
+  fixture.teams.jp.stock.chip = 10;
   objects.set(key, { etag: record.etag, body: JSON.stringify(snapshot) });
   const finished = await read(kr1.token);
-  assert.equal(finished.me.produced.battery, 1);
-  assert.equal(finished.teams.kr.produced.battery, 2);
-  assert.equal(finished.teams.kr.stock.battery, 2);
+  assert.equal(finished.me.produced.battery, 5);
+  assert.equal(finished.teams.kr.produced.battery, 10);
+  assert.equal(finished.teams.kr.stock.battery, 10);
   assert.equal(finished.teams.kr.stock.ore, 6);
   assert.equal((await read(kr2.token)).teams.kr.stock.ore, 6);
   const offer = await (await post('/action', {
-    action: 'offer', buyer: 'jp', give: 'battery', take: 'chip', rate: '0.8', limit: 1,
+    action: 'offer', buyer: 'jp', give: 'battery', take: 'chip', rate: '0.75', limit: 5,
   }, kr1.token)).json();
   const answers = await Promise.all([jp, jp].map(actor => post('/action', {
-    action: 'answer', id: offer.trades[0].id, rate: '1.2', limit: 1,
+    action: 'answer', id: offer.trades[0].id, rate: '1.25', limit: 5,
   }, actor.token)));
   assert.deepEqual(answers.map(r => r.status).sort(), [200, 409]);
   const traded = await read(kr1.token);
-  assert.deepEqual(traded.trades[0].effects.seller, { labor: 15, value: 2, delivery: 1 });
-  assert.deepEqual(traded.trades[0].effects.buyer, { labor: 25, value: -2, delivery: 1 });
-  assert.equal(traded.teams.kr.stock.battery, 1);
-  assert.equal(traded.teams.kr.stock.chip, 1);
-  assert.equal(traded.teams.kr.produced.battery, 2);
+  assert.deepEqual(traded.trades[0].effects.seller, { labor: 4, value: 10, delivery: 5 });
+  assert.deepEqual(traded.trades[0].effects.buyer, { labor: 6, value: -10, delivery: 5 });
+  assert.equal(traded.teams.kr.stock.battery, 5);
+  assert.equal(traded.teams.kr.stock.chip, 5);
+  assert.equal(traded.teams.kr.produced.battery, 10);
+  const delivered = await (await post('/action', { action: 'deliver', order: 'tech', quantity: 5 }, kr2.token)).json();
+  assert.equal(delivered.teams.kr.fulfilled.tech, 5);
+  assert.equal(delivered.teams.kr.score, 50);
+  assert.equal(delivered.teams.kr.stock.battery, 0);
 });

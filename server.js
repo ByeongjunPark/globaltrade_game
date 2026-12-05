@@ -36,6 +36,7 @@ const store = {
 };
 const assets = {
   '/': ['../index.html', 'text/html'],
+  '/teacher/': ['../teacher/index.html', 'text/html'],
   '/public/style.css': ['style.css', 'text/css'],
   '/rules.js': ['../rules.js', 'text/javascript'],
   '/public/frontier.js': ['frontier.js', 'text/javascript'],
@@ -44,6 +45,7 @@ const assets = {
 const server = createServer(async (incoming, response) => {
   try {
     const url = new URL(incoming.url, 'http://localhost');
+    if (url.pathname === '/teacher') return response.writeHead(308, { Location: '/teacher/' }).end();
     const asset = assets[url.pathname];
     if (incoming.method === 'GET' && asset && Array.isArray(asset)) {
       const [file, type] = asset;
@@ -56,7 +58,7 @@ const server = createServer(async (incoming, response) => {
       headers: incoming.headers,
       ...(incoming.method === 'POST' ? { body: Readable.toWeb(incoming), duplex: 'half' } : {}),
     });
-    const result = await gameApi(request, store, process.env.TRADE_WEB_ORIGIN);
+    const result = await gameApi(request, store, process.env.TRADE_WEB_ORIGIN, process.env.TRADE_TEACHER_PASSWORD);
     response.writeHead(result.status, Object.fromEntries(result.headers));
     response.end(Buffer.from(await result.arrayBuffer()));
   } catch (error) {
