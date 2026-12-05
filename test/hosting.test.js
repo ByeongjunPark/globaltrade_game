@@ -1,5 +1,3 @@
-import { readFile } from 'node:fs/promises';
-import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../hosting/worker.js';
@@ -14,17 +12,22 @@ test('frontier respects individual worker time and a shared stock cap', () => {
 });
 
 test('hosted API allows Pages requests and persists classroom state', async () => {
-  const db = new DatabaseSync(':memory:');
-  db.exec(await readFile(new URL('../hosting/migrations/0000_rooms.sql', import.meta.url), 'utf8'));
-  const env = { DB: { prepare: sql => {
-    const statement = db.prepare(sql);
-    const bind = (...args) => ({
-      run: () => ({ meta: { changes: statement.run(...args).changes } }),
-      first: () => statement.get(...args),
-      all: () => statement.all(...args),
-    });
-    return { ...bind(), bind };
-  } } };
+  const objects = new Map();
+  const env = { ROOMS: {
+    head: async key => objects.get(key) ?? null,
+    get: async key => {
+      const value = objects.get(key);
+      return value ? { httpEtag: value.etag, json: async () => JSON.parse(value.body) } : null;
+    },
+    put: async (key, body, { onlyIf }) => {
+      const current = objects.get(key);
+      if (onlyIf.get('If-None-Match') === '*' && current) return null;
+      if (onlyIf.has('If-Match') && onlyIf.get('If-Match') !== current?.etag) return null;
+      const value = { etag: '"' + crypto.randomUUID() + '"', body };
+      objects.set(key, value);
+      return value;
+    },
+  } };
   const origin = 'https://byeongjunpark.github.io';
   const call = (path, options = {}) => worker.fetch(new Request('https://api.example.com' + path, {
     ...options, headers: { Origin: origin, ...options.headers },
@@ -47,12 +50,15 @@ test('hosted API allows Pages requests and persists classroom state', async () =
   await post('/action', { action: 'start' }, room.token);
   assert.equal((await post('/action', { action: 'produce', product: 'battery' }, kr1.token)).status, 200);
   assert.equal((await post('/action', { action: 'produce', product: 'battery' }, kr2.token)).status, 200);
-  const fixture = JSON.parse(db.prepare('SELECT state FROM rooms WHERE code = ?').get(room.code).state);
+  const key = 'rooms/' + room.code + '.json';
+  const record = objects.get(key);
+  const snapshot = JSON.parse(record.body);
+  const fixture = snapshot.room;
   fixture.started -= 380_000;
   fixture.ends += 120_000;
   fixture.players[kr1.token].job.finish = fixture.players[kr2.token].job.finish = Date.now() - 1;
   fixture.teams.jp.stock.chip = 2;
-  db.prepare('UPDATE rooms SET state = ? WHERE code = ?').run(JSON.stringify(fixture), room.code);
+  objects.set(key, { etag: record.etag, body: JSON.stringify(snapshot) });
   const finished = await read(kr1.token);
   assert.equal(finished.me.produced.battery, 1);
   assert.equal(finished.teams.kr.produced.battery, 2);
@@ -72,5 +78,4 @@ test('hosted API allows Pages requests and persists classroom state', async () =
   assert.equal(traded.teams.kr.stock.battery, 1);
   assert.equal(traded.teams.kr.stock.chip, 1);
   assert.equal(traded.teams.kr.produced.battery, 2);
-  db.close();
 });

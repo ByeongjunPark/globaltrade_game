@@ -36,7 +36,7 @@ npm test
 
 학생용 공개 화면은 [GitHub Pages](https://byeongjunpark.github.io/globaltrade_game/)에서 제공합니다. `main`의 루트에 있는 `index.html`이 시작점이며, Pages 화면은 HTML의 `trade-api`에 설정된 게임 서버와 통신합니다. 학생별 접속 키는 수업 코드로 입장할 때 발급됩니다.
 
-서버는 Node.js로 실행하거나 `node hosting/build.mjs`로 ChatGPT Sites용 Worker를 빌드할 수 있습니다. Worker는 D1의 수업 상태를 버전 단위로 갱신해 동시 제출로 재고가 중복 사용되는 일을 방지합니다.
+서버는 Node.js로 실행하거나 `node hosting/build.mjs`로 ChatGPT Sites용 Worker를 빌드할 수 있습니다. Worker는 객체 저장소의 수업 스냅샷을 버전 단위로 갱신해 동시 제출로 재고가 중복 사용되는 일을 방지합니다.
 
 무역항의 생산가능곡선은 선택한 두 제품, 입장한 학생 수, 시작 자원과 자동 원료 보충으로 각각 5분 동안 만들 수 있는 조합을 보여줍니다. 체결 뒤 물품 가치 차이, 노동시간 절감·추가, 납품 가능 건수 변화를 양국별로 확인할 수 있습니다.
 
