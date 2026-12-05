@@ -164,3 +164,47 @@ body{background:radial-gradient(ellipse at 10% 0%,#e5f4ea 0,transparent 42rem),v
 .metric{align-items:center}
 .metric-name{white-space:nowrap;line-height:1.26}
 .metric-name small{display:block;font-size:.72rem}
+/* Classroom dashboard */
+.teacher-desk{gap:18px}
+.teacher-banner{position:relative;display:flex;justify-content:space-between;align-items:center;gap:24px;flex-wrap:wrap;
+  padding:clamp(19px,4vw,32px);background:#113d4c;color:#f4fbfb;border-radius:20px;overflow:hidden}
+.teacher-banner::after{content:"";position:absolute;inset:0;pointer-events:none;
+  background:repeating-linear-gradient(142deg,transparent 0 35px,#b3f6db15 36px 38px,transparent 39px 55px);
+  mask-image:linear-gradient(90deg,transparent 28%,#000 96%)}
+.teacher-banner>*{position:relative;z-index:1;min-width:0}
+.teacher-banner.open{background:#0e524e}.teacher-banner.closed{background:#263750}
+.teacher-banner-copy{display:grid;gap:8px;max-width:100%}
+.teacher-banner h1{font-size:clamp(1.8rem,4vw,3rem);overflow-wrap:anywhere}
+.teacher-phase{justify-self:start;padding:4px 10px;border-radius:99px;background:#d2f4e3;color:#134b43;font-size:.82rem;font-weight:800}
+.teacher-banner-controls,.teacher-actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.teacher-round-value{display:grid;gap:2px;min-width:112px;padding:8px 13px;margin-right:4px;border-radius:10px;background:#ffffff15}
+.teacher-round-value span{font-size:.79rem;color:#e0f4ef}.teacher-round-value strong{font-size:1.42rem;line-height:1.3}
+.teacher-actions .primary{background:#c4f2da;color:#15493d;border-color:#b4e2cf}
+.teacher-actions .secondary,.teacher-close{color:#0b4d52;border-color:#a4cbc5}
+.teacher-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:10px;margin:0}
+.teacher-stats div{padding:13px 16px;border:1px solid var(--line);border-bottom:3px solid #ccdedb;border-radius:13px;background:white}
+.teacher-stats dt,.country-metrics dt{font-size:.84rem;color:var(--muted);font-weight:700}
+.teacher-stats dd,.country-metrics dd{margin:0;color:var(--ink);font-variant-numeric:tabular-nums;font-weight:850}
+.teacher-stats dd{font-size:clamp(1.22rem,2.65vw,1.65rem)}
+.teacher-tabs{margin:0;background:#dceae7}
+.teacher-tabs button[aria-current="page"]{color:#0e5f55;box-shadow:0 1px 3px #123a4030}
+.teacher-overview{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,.34fr);gap:14px;align-items:start}
+.country-monitor{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.country-monitor-card{display:grid;gap:10px;padding:14px;border-top:4px solid var(--country-tint,#8ebbb0)}
+.country-monitor-card .tag{height:31px;width:31px;border-radius:8px;background:#eff5f1;color:#23483e}
+.country-monitor-card .pill{padding:4px 8px;font-size:.74rem;color:#334e63;background:#edf3f6;white-space:nowrap}
+.country-monitor-card .country-working{background:#d5f2df;color:#175e4b}
+.country-br{--country-tint:#87b777}.country-jp{--country-tint:#d896a0}.country-vn{--country-tint:#d69d6e}
+.country-kr{--country-tint:#869cd0}.country-au{--country-tint:#d4b66e}.country-cl{--country-tint:#8abcc3}
+.join-meter{display:grid;gap:4px;font-size:.85rem;color:var(--muted)}
+.join-meter strong{float:right;color:var(--ink)}
+.join-meter progress{width:100%;height:6px;display:block}
+.country-note{color:var(--muted);font-size:.81rem}
+.country-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;text-align:center;
+  background:#f1f7f5;padding:7px 4px;border-radius:9px;margin:0}
+.country-metrics dt{font-size:.73rem}.country-metrics dd{font-size:.87rem}
+@media(max-width:850px){.teacher-overview{grid-template-columns:1fr}}
+@media(max-width:490px){.teacher-banner{gap:14px}.teacher-banner-controls,.teacher-actions{width:100%}
+  .teacher-actions button{flex:1}.teacher-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .teacher-stats div,.country-monitor-card{padding:10px}.country-monitor-card .split{gap:5px}
+  .country-monitor-card .row{gap:6px}.country-monitor{gap:8px}.teacher-tabs button{padding-inline:11px}}

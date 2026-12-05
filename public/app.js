@@ -15,6 +15,7 @@ let session;
 try { session = JSON.parse(sessionStorage.getItem(sessionKey)); } catch { session = null; }
 let state;
 let tab = 'factory';
+let teacherPane = 'overview';
 let lobby;
 let timer;
 let signature;
@@ -47,10 +48,10 @@ async function api(path, payload) {
   return result;
 }
 function updateClock() {
-  const clock = document.querySelector('#clock');
-  if (clock && state?.ends) {
+  if (state?.ends) {
     const secs = Math.max(0, Math.ceil((state.ends - (Date.now() + clockOffset)) / 1000));
-    clock.textContent = Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0');
+    const countdown = Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0');
+    for (const clock of document.querySelectorAll('#clock, [data-market-clock]')) clock.textContent = countdown;
   }
   if (state?.phase === 'open') for (const element of document.querySelectorAll('[data-replenish]')) {
     const { country } = state.me;
@@ -67,6 +68,7 @@ function updateClock() {
 }
 function storeSession(next) {
   generation++;
+  teacherPane = 'overview';
   session = next;
   if (next) sessionStorage.setItem(sessionKey, JSON.stringify(next));
   else sessionStorage.removeItem(sessionKey);
@@ -153,28 +155,67 @@ function groupAnalysis(id) {
     '</tbody></table></div><small>같은 학생 수·시장 시간·시작 자원·원료 보충을 적용한 자급자족 최대 점수와 비교했어요. 차이에는 생산·납품 결정도 반영됩니다.</small></section>';
 }
 function teacherProgress() {
-  return '<section class="card stack"><h2>국가별 진행 상황</h2><div class="scroll"><table><thead><tr>' +
-    '<th>국가</th><th>입장</th><th>생산 중</th><th>완제품 생산</th><th>체결</th><th>납품 점수</th></tr></thead><tbody>' +
-    Object.entries(state.teams).map(([id, team]) => '<tr><td>' + state.countries[id].name + '</td><td>' +
-      team.workers + '/' + team.seats + '명</td><td>' + team.busy + '명</td><td>' +
-      Object.values(team.produced).reduce((sum, amount) => sum + amount, 0) + '개</td><td>' +
-      team.negotiations.settled + '건</td><td>' + team.score + '점</td></tr>').join('') + '</tbody></table></div></section>';
+  const waiting = state.phase === 'waiting';
+  return '<section class="stack" aria-labelledby="country-progress"><h2 id="country-progress">국가별 진행 상황</h2>' +
+    '<div class="country-monitor">' + Object.entries(state.teams).map(([id, team]) => {
+      const country = state.countries[id];
+      const made = Object.values(team.produced).reduce((sum, amount) => sum + amount, 0);
+      const status = waiting ? (team.workers === team.seats ? '입장 완료' : '입장 대기') :
+        (!team.workers ? '미참여' : team.busy ? team.busy + '명 생산 중' : '생산 대기');
+      return '<article class="card country-monitor-card country-' + id + '"><div class="split"><div class="row"><span class="tag" aria-hidden="true">' +
+        country.mark + '</span><h3>' + country.name + '</h3></div><span class="pill' + (team.busy ? ' country-working' : '') + '">' + status +
+        '</span></div><div class="join-meter"><span>입장 <strong>' + team.workers + '/' + team.seats + '명</strong></span>' +
+        '<progress aria-label="' + country.name + ' 입장 인원" max="' + team.seats + '" value="' + team.workers + '"></progress></div>' +
+        (waiting ? '<p class="country-note">' + country.note + '</p>' :
+          '<dl class="country-metrics"><div><dt>완제품</dt><dd>' + made + '개</dd></div><div><dt>체결</dt><dd>' +
+          team.negotiations.settled + '건</dd></div><div><dt>납품</dt><dd>' + team.score + '점</dd></div></dl>') + '</article>';
+    }).join('') + '</div></section>';
 }
 function teacher() {
-  const joined = Object.values(state.teams).reduce((total, team) => total + team.workers, 0);
+  const teams = Object.values(state.teams);
+  const joined = teams.reduce((sum, team) => sum + team.workers, 0);
+  const ready = teams.filter(team => team.workers === team.seats).length;
+  const busy = teams.reduce((sum, team) => sum + team.busy, 0);
+  const trades = teams.reduce((sum, team) => sum + team.negotiations.settled, 0) / 2;
+  const score = teams.reduce((sum, team) => sum + team.score, 0);
   const share = new URL(teacherEntry ? '../' : './', location.href);
   share.searchParams.set('code', state.code);
-  return '<div class="title"><div><p class="muted">수업 운영</p><h1>' + (classroomLabel(state.classroom) || '세계 무역항') + '</h1></div>' +
-    '<button class="secondary" data-copy="' + safe(share) + '">학생 입장 링크 복사</button></div>' +
-    '<div class="layout"><div class="stack"><section class="card stack"><div class="split"><div><p class="muted">수업 코드</p><h2 class="code">' +
-    state.code + '</h2></div><span class="pill">학생 ' + joined + '/' + state.size + '명</span></div><div class="row">' +
-    (state.phase === 'waiting' ? '<button class="primary" data-action="start"' + (!joined ? ' disabled' : '') + '>시장 열기</button>' :
-      state.phase === 'open' ? '<button class="secondary" data-action="close">시장 마감</button>' : '') +
-    '</div></section>' + (state.phase === 'closed' ? scoreboard() + '<div class="grid">' +
-      Object.keys(state.teams).filter(id => state.teams[id].workers).map(groupAnalysis).join('') + '</div>' : teacherProgress()) +
-    '<h2>세계 자원 지도</h2>' + countryCards() +
-    (state.trades.length ? '<h2>협상 기록</h2>' + state.trades.map(tradeCard).join('') : '') +
-    '</div>' + activity() + '</div>';
+  const waiting = state.phase === 'waiting';
+  const open = state.phase === 'open';
+  const closed = state.phase === 'closed';
+  const stage = waiting ? '입장 대기' : open ? '시장 운영 중' : '수업 마감';
+  const code = '<div class="teacher-round-value"><span>수업 코드</span><strong class="code">' + state.code + '</strong></div>';
+  const timer = '<div class="teacher-round-value"><span>남은 시장 시간</span><strong class="timer" data-market-clock></strong></div>';
+  const headerControls = waiting ? code +
+    '<div class="teacher-actions"><button class="secondary" data-copy="' + safe(share) + '">학생 입장 링크 복사</button>' +
+    '<button class="primary" data-action="start"' + (!joined ? ' disabled' : '') + '>시장 열기</button></div>' :
+    open ? timer + '<button class="secondary teacher-close" data-action="close">시장 마감</button>' : '';
+  const cards = waiting ? [
+    ['학생 입장', joined + ' / ' + state.size + '명'],
+    ['전원 입장한 국가', ready + ' / ' + teams.length + '개국'],
+    ['시장 운영 시간', state.minutes + '분'],
+  ] : [
+    ['참여 학생', joined + '명'],
+    ...(open ? [['지금 생산 중', busy + '명']] : []),
+    ['거래 체결', trades + '건'],
+    ['학급 납품 점수', score + '점'],
+  ];
+  const panes = { overview: closed ? '수업 결과' : '진행 상황', resources: '자원 지도', trades: '교역 기록' };
+  const navigation = '<nav class="tabs teacher-tabs" aria-label="교사 대시보드 메뉴">' + Object.entries(panes).map(([key, label]) =>
+    '<button data-teacher-pane="' + key + '"' + (key === teacherPane ? ' aria-current="page"' : '') + '>' + label + '</button>').join('') + '</nav>';
+  const result = () => scoreboard() + '<section class="stack"><h2>모둠별 자급자족 비교</h2><div class="grid">' +
+    Object.keys(state.teams).filter(id => state.teams[id].workers).map(groupAnalysis).join('') + '</div></section>';
+  const overview = () => '<div class="teacher-overview">' + teacherProgress() + activity() + '</div>';
+  const resources = () => '<section class="stack"><h2>세계 자원 지도</h2>' + countryCards() + '</section>';
+  const trading = () => '<section class="stack"><h2>교역 기록</h2>' + (state.trades.length ? state.trades.map(tradeCard).join('') :
+    '<div class="card"><p class="muted">학생들이 제안을 보내면 이곳에 표시됩니다.</p></div>') + '</section>';
+  const pane = { overview: closed ? result : overview, resources, trades: trading }[teacherPane];
+  return '<div class="teacher-desk stack"><header class="teacher-banner ' + state.phase + '"><div class="teacher-banner-copy">' +
+    '<span class="teacher-phase">' + stage + '</span><h1>' + (classroomLabel(state.classroom) || '세계 무역항') + '</h1></div>' +
+    (headerControls ? '<div class="teacher-banner-controls">' + headerControls + '</div>' : '') + '</header>' +
+    '<dl class="teacher-stats">' + cards.map(([label, value]) =>
+      '<div><dt>' + label + '</dt><dd>' + value + '</dd></div>').join('') + '</dl>' +
+    navigation + '<div class="stack">' + pane() + '</div></div>';
 }
 function harborScene() {
   return '<div class="harbor-scene" aria-hidden="true"><i class="harbor-water"></i><i class="harbor-quay"></i>' +
@@ -399,6 +440,7 @@ function render(force = false) {
     ]));
     const expanded = [...root.querySelectorAll('details[open][data-trade]')].map(item => item.dataset.trade);
     const active = document.activeElement;
+    const teacherFocus = active?.dataset.teacherPane;
     const focus = active?.form ? [active.form.dataset.form, active.form.dataset.id, active.name] : null;
     signature = next;
     root.innerHTML = state.me.teacher ? teacher() : student();
@@ -412,6 +454,7 @@ function render(force = false) {
       const details = root.querySelector('details[data-trade="' + cssEscape(id) + '"]');
       if (details) details.open = true;
     }
+    if (teacherFocus) root.querySelector('[data-teacher-pane="' + cssEscape(teacherFocus) + '"]')?.focus({ preventScroll: true });
     if (focus) {
       const [kind, id, name] = focus;
       const form = root.querySelector('form[data-form="' + cssEscape(kind) + '"]' + (id ? '[data-id="' + cssEscape(id) + '"]' : ''));
@@ -470,6 +513,7 @@ async function withRequest(button, callback) {
 function act(action, payload = {}) {
   return api('/' + session.code + '/action', { ...payload, action }).then(next => {
     state = next;
+    if (state.me.teacher && action === 'close') teacherPane = 'overview';
     clockOffset = state.now - Date.now();
     render(true);
     notify(action === 'produce' ? '생산을 시작했습니다.' : action === 'offer' ? '교역 제안을 보냈습니다.' : '처리했습니다.');
@@ -530,11 +574,14 @@ document.addEventListener('submit', event => {
 document.addEventListener('click', async event => {
   const button = event.target.closest('button');
   if (!button) return;
-  const { tab: selected, action, copy, leave, rate, ...payload } = button.dataset;
+  const { tab: selected, teacherPane: selectedPane, action, copy, leave, rate, ...payload } = button.dataset;
   if (rate !== undefined && button.form?.elements.rate) {
     const field = button.form.elements.rate;
     field.value = rate;
     field.focus();
+  } else if (selectedPane) {
+    teacherPane = selectedPane;
+    render(true);
   } else if (selected) {
     tab = selected;
     render(true);
