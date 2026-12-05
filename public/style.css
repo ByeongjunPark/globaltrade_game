@@ -161,3 +161,6 @@ body{background:radial-gradient(ellipse at 10% 0%,#e5f4ea 0,transparent 42rem),v
 .entry-card input[name=code]{letter-spacing:.12em;font-size:1.22rem;font-weight:800}
 .header-link{color:#fff;font-weight:750;background:#215063;text-decoration:none;border-radius:9px;padding:9px 12px}
 .header-link:focus-visible,.header-link:hover{background:#2c6374}
+.metric{align-items:center}
+.metric-name{white-space:nowrap;line-height:1.26}
+.metric-name small{display:block;font-size:.72rem}

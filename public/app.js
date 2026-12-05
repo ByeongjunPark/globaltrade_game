@@ -80,7 +80,7 @@ function landing() {
     ? '<a class="header-link" href="../">학생 입장 화면</a>'
     : '<a class="header-link" href="./teacher/">교사 화면</a>';
   const teacherForm = teacherTicket ?
-    '<form data-form="create" class="stack"><div class="two"><label>학년<select name="grade" required><option value="">학년 선택</option>' +
+    '<form data-form="create" class="stack"><div class="two"><label>학년<select name="grade" aria-label="학년" required><option value="">학년 선택</option>' +
       '<option value="1">1학년</option><option value="2">2학년</option><option value="3">3학년</option></select></label>' +
       '<label>학반명<input name="className" maxlength="24" placeholder="예: 3반" required></label></div>' +
       '<div class="two"><label>참여 학생 수<input type="number" name="size" value="24" min="18" max="24" required></label>' +
@@ -91,7 +91,7 @@ function landing() {
   const studentForm = '<form data-form="lookup"><label>수업 코드<input class="code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"' +
     ' placeholder="6자리 숫자" required value="' + safe(lobby?.code || prefCode) + '"></label><button class="primary">국가 선택</button></form>' +
     (lobby ? '<form data-form="join">' + (lobby.classroom ? '<span class="pill">' + classroomLabel(lobby.classroom) + '</span>' : '') +
-      '<label>내가 맡은 나라<select name="country" required><option value="">국가를 선택하세요</option>' +
+      '<label>내가 맡은 나라<select name="country" aria-label="내가 맡은 나라" required><option value="">국가를 선택하세요</option>' +
       Object.entries(lobby.countries).map(([id, country]) => '<option value="' + id + '"' + (lobby.seats[id] < 1 ? ' disabled' : '') + '>' +
         country.name + ' · ' + lobby.seats[id] + '자리</option>').join('') +
       '</select></label><label>별명<input name="name" maxlength="16" required autocomplete="off"></label><button class="primary">수업에 입장</button></form>' : '');
@@ -105,8 +105,8 @@ function landing() {
 }
 function metrics(stock) {
   return '<div class="metrics">' + Object.entries(stock).map(([key, value]) =>
-    '<span class="metric">' + (state.goods[key] || '농지') +
-    (state.values[key] ? ' <small>· ' + state.values[key] + '점</small>' : '') + '<strong>' + value + '</strong></span>').join('') + '</div>';
+    '<span class="metric"><span class="metric-name">' + (state.goods[key] || '농지') +
+    (state.values[key] ? '<small>' + state.values[key] + '점</small>' : '') + '</span><strong>' + value + '</strong></span>').join('') + '</div>';
 }
 function countryCards() {
   return '<div class="grid">' + Object.entries(state.countries).map(([id, country]) => {
