@@ -1,0 +1,274 @@
+import { createServer } from 'node:http';
+import { randomBytes, randomInt } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { join } from 'node:path';
+import { goods, products, countries, inputs, orders, capacity, makeInventory, secondsFor, quote, settle, baseline } from './rules.js';
+
+const directory = process.env.TRADE_DATA_DIR || 'data';
+mkdirSync(directory, { recursive: true });
+const dataPath = join(directory, 'rooms.json');
+let rooms = {};
+try { rooms = JSON.parse(readFileSync(dataPath, 'utf8')); }
+catch (error) { if (error.code !== 'ENOENT') throw error; }
+const save = () => {
+  writeFileSync(dataPath + '.tmp', JSON.stringify(rooms), { mode: 0o600 });
+  renameSync(dataPath + '.tmp', dataPath);
+};
+const token = () => randomBytes(24).toString('hex');
+const own = (object, key) => Object.hasOwn(object, key);
+function requireThat(condition, message, status = 400) {
+  if (!condition) throw Object.assign(new Error(message), { status });
+}
+function event(room, text) {
+  room.events.unshift({ time: Date.now(), text });
+  room.events.length = Math.min(room.events.length, 80);
+}
+function closeMarket(room, seconds) {
+  room.phase = 'closed';
+  room.playSeconds = seconds;
+  for (const player of Object.values(room.players)) player.job = null;
+  for (const trade of room.trades) {
+    if (trade.status !== 'pending') continue;
+    trade.status = 'cancelled';
+    trade.reason = '시장 마감';
+  }
+  event(room, '시장이 마감됐습니다.');
+}
+function tick(room, now = Date.now()) {
+  if (room.phase !== 'open') return;
+  let changed = false;
+  for (const player of Object.values(room.players)) {
+    if (!player.job || player.job.finish > Math.min(now, room.ends)) continue;
+    const product = player.job.product;
+    room.teams[player.country].stock[product]++;
+    player.job = null;
+    changed = true;
+  }
+  if (now >= room.ends) {
+    closeMarket(room, room.minutes * 60);
+    changed = true;
+  }
+  if (changed) save();
+}
+function publicTrade(trade, country, teacher) {
+  const { minimum, sellerLimit, ...publicFields } = trade;
+  return {
+    ...publicFields,
+    minimum: trade.status !== 'pending' || teacher || country === trade.seller ? minimum : null,
+    sellerLimit: teacher || country === trade.seller ? sellerLimit : null,
+  };
+}
+function view(room, actor) {
+  const teacher = Boolean(actor.teacher);
+  const teams = Object.fromEntries(Object.entries(room.teams).map(([id, team]) => {
+    const workers = Object.values(room.players).filter(player => player.country === id);
+    const score = Object.entries(team.fulfilled).reduce((sum, [order, count]) => sum + count * orders[order].points, 0);
+    const target = room.phase === 'closed' ? baseline(id, workers.length, room.playSeconds) : null;
+    return [id, {
+      seats: capacity(room.size, id), workers: workers.length, busy: workers.filter(player => player.job).length,
+      stock: teacher || actor.country === id ? team.stock : null,
+      fulfilled: team.fulfilled, score, baseline: target, gain: target === null ? null : score - target,
+    }];
+  }));
+  return {
+    code: room.code, phase: room.phase, ends: room.ends, size: room.size, minutes: room.minutes, now: Date.now(),
+    me: teacher ? { teacher: true } : { country: actor.country, name: actor.name, job: actor.job },
+    teams, countries, goods, products, inputs, orders, events: room.events,
+    trades: room.trades.filter(trade => teacher || [trade.seller, trade.buyer].includes(actor.country))
+      .slice(-50).reverse().map(trade => publicTrade(trade, actor.country, teacher)),
+  };
+}
+async function body(request) {
+  let raw = '';
+  for await (const chunk of request) {
+    raw += chunk;
+    requireThat(raw.length <= 16_384, '요청이 너무 큽니다.', 413);
+  }
+  try {
+    const parsed = JSON.parse(raw || '{}');
+    requireThat(parsed && typeof parsed === 'object' && !Array.isArray(parsed), '잘못된 요청입니다.');
+    return parsed;
+  } catch { throw Object.assign(new Error('잘못된 요청입니다.'), { status: 400 }); }
+}
+function makeRoom(size, minutes) {
+  let code;
+  do code = String(randomInt(100000, 1000000)); while (own(rooms, code));
+  const room = {
+    code, size, minutes, phase: 'waiting', teacher: token(), players: {}, trades: [], events: [],
+    teams: Object.fromEntries(Object.entries(countries).map(([id, country]) => [id, {
+      stock: makeInventory(country), fulfilled: { living: 0, tech: 0 },
+    }])),
+  };
+  rooms[code] = room;
+  save();
+  return room;
+}
+function authenticate(room, request) {
+  const key = (request.headers.authorization || '').replace(/^Bearer /, '');
+  if (key === room.teacher) return { teacher: true };
+  requireThat(own(room.players, key), '입장 정보를 다시 확인하세요.', 401);
+  return room.players[key];
+}
+function tradeAction(room, player, input) {
+  const stock = room.teams[player.country].stock;
+  if (input.action === 'offer') {
+    const { buyer, give, take, limit } = input;
+    const minimum = quote(input.rate);
+    requireThat(own(countries, buyer) && buyer !== player.country, '상대국을 선택하세요.');
+    requireThat(own(goods, give) && own(goods, take) && give !== take, '서로 다른 두 품목을 선택하세요.');
+    requireThat(minimum && Number.isInteger(limit) && limit > 0 && limit <= stock[give], '교역비율과 내 수출 재고를 확인하세요.');
+    requireThat(room.trades.filter(item => item.status === 'pending' && item.seller === player.country).length < 24, '보낸 제안에 대한 응답을 기다려 주세요.');
+    room.trades.push({
+      id: token().slice(0, 16), seller: player.country, buyer, give, take, minimum,
+      sellerLimit: limit, status: 'pending',
+    });
+    return;
+  }
+  const trade = room.trades.find(item => item.id === input.id);
+  requireThat(trade && trade.status === 'pending', '이미 종료된 협상입니다.', 409);
+  if (input.action === 'cancel') {
+    requireThat(trade.seller === player.country, '이 제안을 취소할 권한이 없습니다.', 403);
+    trade.status = 'cancelled';
+    return;
+  }
+  requireThat(trade.buyer === player.country, '상대국만 응답할 수 있습니다.', 403);
+  if (input.action === 'decline') {
+    trade.status = 'failed';
+    trade.reason = '상대국이 제안을 거절함';
+    return;
+  }
+  const maximum = quote(input.rate);
+  requireThat(maximum && Number.isInteger(input.limit) && input.limit > 0 && input.limit <= 100, '최대 비율과 수입 상한을 확인하세요.');
+  const seller = room.teams[trade.seller].stock;
+  const result = settle(trade.minimum, maximum, seller[trade.give], stock[trade.take], trade.sellerLimit, input.limit);
+  trade.maximum = maximum;
+  trade.rate = result.rate;
+  const remaining = (room.ends - Date.now()) / 1000;
+  const canProduce = (country, inventory, item) => {
+    if (!products.includes(item)) return false;
+    const [resource, amount] = inputs[item];
+    return inventory[resource] >= amount && remaining >= secondsFor(country, item);
+  };
+  const bothCanProduce = [trade.give, trade.take].every(item =>
+    canProduce(trade.seller, seller, item) && canProduce(trade.buyer, stock, item));
+  if (!result.reason && bothCanProduce) {
+    const gainForSeller = result.take * secondsFor(trade.seller, trade.take) > result.give * secondsFor(trade.seller, trade.give);
+    const gainForBuyer = result.take * secondsFor(trade.buyer, trade.take) < result.give * secondsFor(trade.buyer, trade.give);
+    if (!gainForSeller || !gainForBuyer) result.reason = '양국 모두의 기회비용 이익 조건을 충족하지 않음';
+  }
+  if (result.reason) {
+    trade.status = 'failed';
+    trade.reason = result.reason;
+    trade.giveUnit = result.giveUnit;
+    trade.takeUnit = result.takeUnit;
+    return;
+  }
+  trade.status = 'settled';
+  trade.giveCount = result.give;
+  trade.takeCount = result.take;
+  seller[trade.give] -= result.give;
+  stock[trade.give] += result.give;
+  stock[trade.take] -= result.take;
+  seller[trade.take] += result.take;
+  event(room, countries[trade.seller].name + ' ↔ ' + countries[trade.buyer].name + ' · ' +
+    goods[trade.give] + ' ' + result.give + ' ↔ ' + goods[trade.take] + ' ' + result.take);
+}
+function transact(room, player, input) {
+  const now = Date.now();
+  requireThat(room.phase === 'open' && now < room.ends, '시장이 열려 있을 때 할 수 있습니다.', 409);
+  const team = room.teams[player.country];
+  if (input.action === 'produce') {
+    const { product } = input;
+    requireThat(products.includes(product), '생산 품목을 선택하세요.');
+    requireThat(!player.job, '현재 맡은 작업을 완료해 주세요.', 409);
+    const finish = now + secondsFor(player.country, product) * 1000;
+    requireThat(finish <= room.ends, '마감 전에 완료할 시간이 부족합니다.');
+    const [resource, count] = inputs[product];
+    requireThat(team.stock[resource] >= count, '필요한 자원이 부족합니다.', 409);
+    team.stock[resource] -= count;
+    player.job = { product, finish };
+  } else if (input.action === 'deliver') {
+    requireThat(own(orders, input.order), '납품 주문을 선택하세요.');
+    const order = orders[input.order];
+    requireThat(team.fulfilled[input.order] < order.limit && order.items.every(item => team.stock[item] > 0), '납품할 재고 또는 주문 수량이 부족합니다.', 409);
+    for (const item of order.items) team.stock[item]--;
+    team.fulfilled[input.order]++;
+    event(room, countries[player.country].name + ' · ' + order.name + ' 1건 납품');
+  } else {
+    requireThat(['offer', 'answer', 'cancel', 'decline'].includes(input.action), '알 수 없는 작업입니다.');
+    tradeAction(room, player, input);
+  }
+}
+const assets = { '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'] };
+const server = createServer(async (request, response) => {
+  response.setHeader('Cache-Control', 'no-store');
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+  const send = (value, status = 200) => {
+    response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+    response.end(JSON.stringify(value));
+  };
+  try {
+    const path = new URL(request.url, 'http://localhost').pathname;
+    if (request.method === 'GET' && own(assets, path)) {
+      const [file, type] = assets[path];
+      response.writeHead(200, { 'Content-Type': type + '; charset=utf-8' });
+      return response.end(readFileSync(new URL('./public/' + file, import.meta.url)));
+    }
+    if (request.method === 'POST' && path === '/api/rooms') {
+      const input = await body(request);
+      requireThat(Number.isInteger(input.size) && input.size >= 18 && input.size <= 24, '참여 인원은 18~24명입니다.');
+      requireThat(Number.isInteger(input.minutes) && input.minutes >= 5 && input.minutes <= 50, '시장 운영 시간은 5~50분입니다.');
+      const room = makeRoom(input.size, input.minutes);
+      return send({ code: room.code, token: room.teacher });
+    }
+    const match = path.match(/^\/api\/rooms\/(\d{6})(?:\/(join|action))?$/);
+    requireThat(match && own(rooms, match[1]), '해당 입장 코드를 찾을 수 없습니다.', 404);
+    const room = rooms[match[1]];
+    if (request.method === 'GET') {
+      tick(room);
+      if (match[2] === 'join') return send({ phase: room.phase, countries, seats: Object.fromEntries(Object.keys(countries).map(id => [
+        id, capacity(room.size, id) - Object.values(room.players).filter(player => player.country === id).length,
+      ])) });
+      requireThat(!match[2], '잘못된 요청입니다.', 404);
+      return send(view(room, authenticate(room, request)));
+    }
+    requireThat(request.method === 'POST' && match[2], '잘못된 요청입니다.', 404);
+    const input = await body(request);
+    tick(room);
+    if (match[2] === 'join') {
+      requireThat(room.phase === 'waiting', '입장이 마감됐습니다.', 409);
+      requireThat(own(countries, input.country), '국가를 선택하세요.');
+      const name = typeof input.name === 'string' ? input.name.trim() : '';
+      requireThat(name.length >= 1 && name.length <= 16, '별명은 1~16자로 입력하세요.');
+      const sameTeam = Object.values(room.players).filter(player => player.country === input.country);
+      requireThat(sameTeam.length < capacity(room.size, input.country), '정원이 찼습니다.', 409);
+      requireThat(!sameTeam.some(player => player.name === name), '같은 국가에서 사용 중인 별명입니다.', 409);
+      const key = token();
+      room.players[key] = { country: input.country, name, job: null };
+      save();
+      return send({ code: room.code, token: key });
+    }
+    const actor = authenticate(room, request);
+    if (actor.teacher) {
+      if (input.action === 'start') {
+        requireThat(room.phase === 'waiting' && Object.keys(room.players).length > 0, '입장한 학생을 확인하세요.');
+        room.phase = 'open';
+        room.started = Date.now();
+        room.ends = room.started + room.minutes * 60_000;
+        event(room, '세계 무역항이 열렸습니다.');
+      } else if (input.action === 'close' && room.phase === 'open') {
+        closeMarket(room, Math.floor((Date.now() - room.started) / 1000));
+      } else throw Object.assign(new Error('현재 사용할 수 없는 진행 기능입니다.'), { status: 409 });
+    } else transact(room, actor, input);
+    save();
+    return send(view(room, actor));
+  } catch (error) {
+    if (!error.status) console.error(error);
+    return send({ error: error.status ? error.message : '처리 중 문제가 발생했습니다.' }, error.status || 500);
+  }
+});
+const loop = setInterval(() => {
+  for (const room of Object.values(rooms)) tick(room);
+}, 350);
+loop.unref();
+server.listen(Number(process.env.PORT || 3000), '0.0.0.0');

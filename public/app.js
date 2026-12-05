@@ -1,0 +1,336 @@
+const root = document.querySelector('#app');
+const status = document.querySelector('#status');
+const notice = document.querySelector('#notice');
+const prefCode = new URLSearchParams(location.search).get('code') || '';
+const cssEscape = CSS.escape;
+let session;
+try { session = JSON.parse(sessionStorage.getItem('trade-session')); } catch { session = null; }
+let state;
+let tab = 'factory';
+let lobby;
+let timer;
+let signature;
+let pending = false;
+let generation = 0;
+let clockOffset = 0;
+
+function safe(value) {
+  return String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+}
+function notify(message, error = false) {
+  notice.hidden = false;
+  notice.textContent = message;
+  notice.classList.toggle('error', error);
+  clearTimeout(timer);
+  timer = setTimeout(() => { notice.hidden = true; }, 3800);
+}
+async function api(path, payload) {
+  const response = await fetch('/api/rooms' + path, {
+    method: payload ? 'POST' : 'GET',
+    headers: { ...(session ? { Authorization: 'Bearer ' + session.token } : {}), ...(payload ? { 'Content-Type': 'application/json' } : {}) },
+    body: payload ? JSON.stringify(payload) : undefined,
+  });
+  const result = await response.json();
+  if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
+  return result;
+}
+function updateClock() {
+  const clock = document.querySelector('#clock');
+  if (clock && state?.ends) {
+    const secs = Math.max(0, Math.ceil((state.ends - (Date.now() + clockOffset)) / 1000));
+    clock.textContent = Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0');
+  }
+  const worker = document.querySelector('#worker-progress');
+  if (worker && state?.me.job) {
+    const seconds = Math.max(0, Math.ceil((state.me.job.finish - (Date.now() + clockOffset)) / 1000));
+    worker.value = worker.max - Math.min(worker.max, seconds);
+    document.querySelector('#work-seconds').textContent = seconds + '초 남음';
+  }
+}
+function storeSession(next) {
+  generation++;
+  session = next;
+  if (next) sessionStorage.setItem('trade-session', JSON.stringify(next));
+  else sessionStorage.removeItem('trade-session');
+}
+function landing() {
+  status.innerHTML = '';
+  root.innerHTML =
+    '<section class="hero"><div class="eyebrow">고등학교 통합사회</div><h1>세계 무역항</h1><p>자원을 확보하고, 공장을 운영하고, 다른 나라와 교역하세요.</p></section>' +
+    '<div class="grid section"><section class="card stack"><div class="card-title"><h2>학생 입장</h2></div>' +
+    '<form data-form="lookup"><label>수업 코드<input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required value="' + safe(lobby?.code || prefCode) + '"></label><button class="primary">국가 선택</button></form>' +
+    (lobby ? '<form data-form="join"><label>국가<select name="country" required><option value="">국가를 선택하세요</option>' +
+      Object.entries(lobby.countries).map(([id, country]) => '<option value="' + id + '"' + (lobby.seats[id] < 1 ? ' disabled' : '') + '>' +
+        country.name + ' · ' + lobby.seats[id] + '자리</option>').join('') +
+      '</select></label><label>별명<input name="name" maxlength="16" required autocomplete="off"></label><button class="primary">수업에 입장</button></form>' : '') +
+    '</section><section class="card stack"><h2>교사</h2>' +
+    '<form data-form="create"><div class="two"><label>참여 학생 수<input type="number" name="size" value="24" min="18" max="24" required></label>' +
+    '<label>시장 운영 시간 (분)<input type="number" name="minutes" value="35" min="5" max="50" required></label></div>' +
+    '<button class="secondary">새 수업 만들기</button></form></section></div>';
+}
+function metrics(stock) {
+  return '<div class="metrics">' + Object.entries(stock).map(([key, value]) =>
+    '<span class="metric">' + (state.goods[key] || '농지') + '<strong>' + value + '</strong></span>').join('') + '</div>';
+}
+function countryCards() {
+  return '<div class="grid">' + Object.entries(state.countries).map(([id, country]) => {
+    const team = state.teams[id];
+    return '<article class="card stack"><div class="split"><div class="row"><span class="tag">' + country.mark +
+      '</span><h3>' + country.name + '</h3></div><span class="pill">' + team.workers + '/' + team.seats +
+      '명</span></div><p class="muted">' + country.note + '</p>' +
+      metrics({ land: country.land, cotton: country.cotton, ore: country.ore }) +
+      '<small>생산시간 · ' + state.products.map((item, index) => state.goods[item] + ' ' + country.seconds[index] + '초').join(' · ') + '</small></article>';
+  }).join('') + '</div>';
+}
+function activity() {
+  return '<section class="card stack"><h2>시장 기록</h2>' + (state.events.length ?
+    '<ul class="list">' + state.events.slice(0, 9).map(item => '<li>' + safe(item.text) + '</li>').join('') + '</ul>' :
+    '<p class="muted">기록된 거래와 납품이 없습니다.</p>') + '</section>';
+}
+function scoreboard() {
+  const entries = Object.entries(state.teams).sort(([, a], [, b]) => (b.gain ?? b.score) - (a.gain ?? a.score));
+  const finished = state.phase === 'closed';
+  const winners = finished ? entries.filter(([, team]) => team.workers && team.gain === entries.find(([, item]) => item.workers)?.[1].gain) : [];
+  const winnerText = winners.length ? '<p><strong>' + (winners.length > 1 ? '공동 우승' : '우승') + '</strong> · ' +
+    winners.map(([id]) => state.countries[id].name).join(', ') + '</p>' : '';
+  return '<section class="card stack"><h2>' + (finished ? '최종 결과' : '국가별 납품') +
+    '</h2>' + winnerText + '<div class="scroll"><table><thead><tr><th>국가</th><th>인적 자원</th><th>납품 점수</th>' +
+    (state.phase === 'closed' ? '<th>자력 기준</th><th>증가분</th>' : '') +
+    '</tr></thead><tbody>' + entries.map(([id, team]) => '<tr><td>' + state.countries[id].name +
+      '</td><td>' + team.workers + '명</td><td>' + team.score + '</td>' +
+      (team.gain === null ? '' : '<td>' + team.baseline + '</td><td><strong>' + (team.gain > 0 ? '+' : '') + team.gain + '</strong></td>') + '</tr>').join('') + '</tbody></table></div></section>';
+}
+function teacher() {
+  const joined = Object.values(state.teams).reduce((total, team) => total + team.workers, 0);
+  const share = location.origin + '/?code=' + state.code;
+  return '<div class="title"><div><p class="muted">수업 운영</p><h1>세계 무역항</h1></div>' +
+    '<button class="secondary" data-copy="' + safe(share) + '">학생 입장 링크 복사</button></div>' +
+    '<div class="layout"><div class="stack"><section class="card stack"><div class="split"><div><p class="muted">수업 코드</p><h2 class="code">' +
+    state.code + '</h2></div><span class="pill">학생 ' + joined + '/' + state.size + '명</span></div><div class="row">' +
+    (state.phase === 'waiting' ? '<button class="primary" data-action="start"' + (!joined ? ' disabled' : '') + '>시장 열기</button>' :
+      state.phase === 'open' ? '<button class="secondary" data-action="close">시장 마감</button>' : '') +
+    '</div></section>' + scoreboard() + '<h2>세계 자원 지도</h2>' + countryCards() +
+    (state.trades.length ? '<h2>협상 기록</h2>' + state.trades.map(tradeCard).join('') : '') +
+    '</div>' + activity() + '</div>';
+}
+function factory() {
+  const { country: id, job } = state.me;
+  const stock = state.teams[id].stock;
+  const country = state.countries[id];
+  return '<div class="stack">' + (job ? '<section class="card stack"><div class="split"><h2>' + state.goods[job.product] +
+    ' 생산 중</h2><span id="work-seconds"></span></div><progress id="worker-progress" max="' +
+    country.seconds[state.products.indexOf(job.product)] + '" value="0"></progress></section>' : '') +
+    '<div class="grid">' + state.products.map((key, index) => {
+      const [resource, count] = state.inputs[key];
+      const short = stock[resource] < count;
+      return '<article class="card stack"><div class="split"><h3>' + state.goods[key] + '</h3><span class="pill">' +
+        country.seconds[index] + '초</span></div><span class="muted">' + (state.goods[resource] || '농지') + ' ' + count +
+        ' 사용</span><button class="primary" data-action="produce" data-product="' + key + '"' +
+        (job || short ? ' disabled' : '') + '>' + (short ? '자원 부족' : '생산 시작') + '</button></article>';
+    }).join('') + '</div></div>';
+}
+function options(items, selected = '') {
+  return Object.entries(items).map(([key, name]) => '<option value="' + key + '"' + (key === selected ? ' selected' : '') + '>' + safe(name) + '</option>').join('');
+}
+function rateLabel(give, take) {
+  return state.goods[give] + ' 1개당 ' + state.goods[take];
+}
+function rateInput(label) {
+  return '<label>' + label + '<input name="rate" type="number" inputmode="decimal" min=".01" max="20" step=".01" placeholder="1.25" required></label>';
+}
+function comparison(give, take, seller, buyer) {
+  const a = state.products.indexOf(give);
+  const b = state.products.indexOf(take);
+  if (a < 0 || b < 0) return '원료 교역 · 재고와 납품에 필요한 수량을 기준으로 판단하세요.';
+  const reference = country => {
+    const seconds = state.countries[country].seconds;
+    return (seconds[a] / seconds[b]).toLocaleString('ko-KR', { maximumFractionDigits: 3 });
+  };
+  return '노동시간 기준 기회비용 (' + rateLabel(give, take) + ') · ' +
+    state.countries[seller].name + ' ' + reference(seller) + ' / ' + state.countries[buyer].name + ' ' + reference(buyer);
+}
+function tradeCard(trade) {
+  const recipient = trade.buyer === state.me.country;
+  const actionable = trade.status === 'pending' && state.phase === 'open' && !state.me.teacher;
+  const label = { pending: '응답 대기', settled: '체결', failed: '결렬', cancelled: '취소' }[trade.status];
+  return '<article class="card stack trade ' + trade.status + '"><div class="split"><h3>' +
+    state.countries[trade.seller].name + ' → ' + state.countries[trade.buyer].name +
+    '</h3><span class="pill">' + label + '</span></div><p>' + state.goods[trade.give] + ' ↔ ' + state.goods[trade.take] + '</p>' +
+    '<small>' + comparison(trade.give, trade.take, trade.seller, trade.buyer) + '</small>' +
+    (trade.minimum === null ? '' : '<small>판매 최소 ' + trade.minimum / 100 + (trade.maximum ? ' · 구매 최대 ' + trade.maximum / 100 : '') + '</small>') +
+    (trade.rate != null ? '<p>중간값 <strong>' + trade.rate + '</strong> · ' + rateLabel(trade.give, trade.take) + '</p>' : '') +
+    (trade.status === 'settled' ? '<p><strong>' + state.goods[trade.give] + ' ' + trade.giveCount + ' ↔ ' + state.goods[trade.take] + ' ' + trade.takeCount + '</strong></p>' : '') +
+    (trade.reason ? '<p>' + safe(trade.reason) + (trade.giveUnit ? ' · 최소 묶음 ' + trade.giveUnit + ':' + trade.takeUnit : '') + '</p>' : '') +
+    (actionable && recipient ? '<form data-form="answer" data-id="' + trade.id + '"><div class="two">' +
+      rateInput(rateLabel(trade.give, trade.take) + ' 최대') + '<label>받을 ' + state.goods[trade.give] +
+      ' 최대 수량<input name="limit" type="number" min="1" max="100" value="4" required></label></div>' +
+      '<div class="row"><button class="primary">제안 제출</button><button type="button" class="secondary" data-action="decline" data-id="' +
+      trade.id + '">거절</button></div></form>' : '') +
+    (actionable && !recipient ? '<div><button class="secondary compact" data-action="cancel" data-id="' + trade.id + '">제안 취소</button></div>' : '') +
+    '</article>';
+}
+function market() {
+  const choices = Object.fromEntries(Object.entries(state.countries).filter(([id]) => id !== state.me.country && state.teams[id].workers > 0)
+    .map(([id, country]) => [id, country.name]));
+  const buyer = Object.keys(choices)[0];
+  return '<div class="stack">' + (buyer ? '<section class="card stack"><h2>새 교역 제안</h2><form data-form="offer">' +
+    '<label>상대국<select name="buyer">' + options(choices) + '</select></label><div class="two"><label>줄 품목<select name="give">' +
+    options(state.goods) + '</select></label><label>받을 품목<select name="take">' + options(state.goods, 'food') +
+    '</select></label></div><div class="two">' + rateInput(rateLabel('cotton', 'food') + ' 최소') +
+    '<label>줄 수 있는 최대 수량<input name="limit" type="number" min="1" value="2" required></label></div><small data-compare>' +
+    comparison('cotton', 'food', state.me.country, buyer) + '</small><button class="primary">상대국에 제안</button></form></section>' : '') +
+    '<h2>우리 국가의 협상</h2>' + (state.trades.map(tradeCard).join('') || '<p class="muted">아직 협상이 없습니다.</p>') + '</div>';
+}
+function delivery() {
+  const team = state.teams[state.me.country];
+  return '<div class="grid">' + Object.entries(state.orders).map(([id, order]) =>
+    '<article class="card stack"><div class="split"><h3>' + order.name + '</h3><span class="pill">' + order.points + '점</span></div><p>' +
+    order.items.map(item => state.goods[item] + ' 1개').join(' + ') + '</p><small>납품 ' + team.fulfilled[id] + '/' + order.limit +
+    ' · 지금 ' + Math.min(order.limit - team.fulfilled[id], ...order.items.map(item => team.stock[item])) +
+    '건 가능</small><button class="primary" data-action="deliver" data-order="' + id + '"' +
+    (team.fulfilled[id] >= order.limit || order.items.some(item => !team.stock[item]) ? ' disabled' : '') +
+    '>1건 납품</button></article>').join('') + '</div>';
+}
+function student() {
+  const team = state.teams[state.me.country];
+  return '<div class="title"><div><p class="muted">' + safe(state.me.name) + ' · 인적 자원 ' + team.workers +
+    '명</p><h1>' + state.countries[state.me.country].name + '</h1></div><span class="pill">납품 ' + team.score + '점</span></div>' +
+    (state.phase === 'waiting' ? '<section class="card stack"><h2>시장 개장 대기 중</h2><p class="muted">개장하면 공장, 무역항, 납품처를 함께 이용할 수 있습니다.</p></section><div class="section">' +
+      countryCards() + '</div>' : state.phase === 'closed' ? scoreboard() + '<div class="stack section"><h2>우리 국가의 협상</h2>' + state.trades.map(tradeCard).join('') + '</div>' :
+      '<nav class="tabs" aria-label="시장 메뉴">' + Object.entries({ factory: '공장', market: '무역항', delivery: '납품처', map: '자원 지도' }).map(([key, name]) =>
+        '<button data-tab="' + key + '"' + (tab === key ? ' aria-current="page"' : '') + '>' + name +
+        (key === 'market' && state.trades.some(trade => trade.status === 'pending' && trade.buyer === state.me.country) ? ' ●' : '') + '</button>').join('') +
+      '</nav><div class="layout"><div>' + ({ factory, market, delivery, map: countryCards }[tab])() +
+      '</div><aside class="stack"><section class="card"><h2>우리 창고</h2>' + metrics(team.stock) + '</section>' + activity() + '</aside></div>');
+}
+function render(force = false) {
+  if (!state) return landing();
+  status.innerHTML = '<div class="row"><span class="pill">' +
+    (state.phase === 'open' ? '개장 · <span id="clock" class="timer"></span>' : state.phase === 'closed' ? '시장 마감' : '개장 대기 · ' + state.code) +
+    '</span><button class="secondary compact" data-leave>나가기</button></div>';
+  const { now, ...data } = state;
+  const next = JSON.stringify(data);
+  if (force || next !== signature) {
+    const drafts = new Map([...root.querySelectorAll('form[data-form]')].map(form => [
+      form.dataset.form + (form.dataset.id || ''), new FormData(form),
+    ]));
+    const active = document.activeElement;
+    const focus = active?.form ? [active.form.dataset.form, active.form.dataset.id, active.name] : null;
+    signature = next;
+    root.innerHTML = state.me.teacher ? teacher() : student();
+    for (const form of root.querySelectorAll('form[data-form]')) {
+      const draft = drafts.get(form.dataset.form + (form.dataset.id || ''));
+      if (!draft) continue;
+      for (const [name, value] of draft) if (form.elements[name]) form.elements[name].value = value;
+      refreshOffer(form);
+    }
+    if (focus) {
+      const [kind, id, name] = focus;
+      const form = root.querySelector('form[data-form="' + cssEscape(kind) + '"]' + (id ? '[data-id="' + cssEscape(id) + '"]' : ''));
+      form?.elements[name]?.focus({ preventScroll: true });
+    }
+  }
+  updateClock();
+}
+function refreshOffer(form) {
+  if (form.dataset.form !== 'offer') return;
+  const { give, take, buyer, rate } = form.elements;
+  if (!give.value || !take.value || !buyer.value) return;
+  rate.labels[0].firstChild.nodeValue = rateLabel(give.value, take.value) + ' 최소';
+  form.querySelector('[data-compare]').textContent = comparison(give.value, take.value, state.me.country, buyer.value);
+}
+async function refresh() {
+  if (!session || pending) return;
+  const current = generation;
+  try {
+    const next = await api('/' + session.code);
+    if (current !== generation || pending || (state && next.now < state.now)) return;
+    state = next;
+    clockOffset = state.now - Date.now();
+    render();
+  } catch (error) {
+    if (current !== generation) return;
+    if ([401, 404].includes(error.status)) {
+      storeSession(null);
+      state = null;
+      render();
+    }
+    notify(error.message, true);
+  }
+}
+async function withRequest(button, callback) {
+  if (pending) return;
+  pending = true;
+  if (button) button.disabled = true;
+  try { await callback(); }
+  catch (error) { notify(error.message, true); }
+  finally {
+    pending = false;
+    if (button?.isConnected) button.disabled = false;
+  }
+}
+function act(action, payload = {}) {
+  return api('/' + session.code + '/action', { ...payload, action }).then(next => {
+    state = next;
+    clockOffset = state.now - Date.now();
+    render(true);
+    notify(action === 'produce' ? '생산을 시작했습니다.' : action === 'offer' ? '교역 제안을 보냈습니다.' : '처리했습니다.');
+  });
+}
+document.addEventListener('change', event => {
+  if (event.target.form) refreshOffer(event.target.form);
+});
+document.addEventListener('submit', event => {
+  const form = event.target;
+  if (!form.dataset.form) return;
+  event.preventDefault();
+  const values = Object.fromEntries(new FormData(form));
+  withRequest(event.submitter, async () => {
+    switch (form.dataset.form) {
+      case 'lookup': {
+        const data = await api('/' + encodeURIComponent(values.code) + '/join');
+        if (data.phase !== 'waiting') throw new Error('입장이 마감됐습니다.');
+        lobby = { code: values.code, ...data };
+        landing();
+        return;
+      }
+      case 'join':
+      case 'create': {
+        const next = form.dataset.form === 'join' ?
+          await api('/' + lobby.code + '/join', values) :
+          await api('', { size: Number(values.size), minutes: Number(values.minutes) });
+        storeSession(next);
+        state = await api('/' + next.code);
+        clockOffset = state.now - Date.now();
+        render(true);
+        return;
+      }
+      default:
+        await act(form.dataset.form, { ...values, limit: Number(values.limit), id: form.dataset.id });
+    }
+  });
+});
+document.addEventListener('click', async event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  const { tab: selected, action, copy, leave, ...payload } = button.dataset;
+  if (selected) {
+    tab = selected;
+    render(true);
+  } else if (copy) {
+    try { await navigator.clipboard.writeText(copy); notify('입장 링크를 복사했습니다.'); }
+    catch { window.prompt('학생 입장 링크', copy); }
+  } else if (leave !== undefined) {
+    storeSession(null);
+    state = null;
+    signature = null;
+    lobby = null;
+    render();
+  } else if (action) {
+    if (action === 'close' && !window.confirm('시장을 마감할까요? 진행 중인 작업은 종료됩니다.')) return;
+    withRequest(button, () => act(action, payload));
+  }
+});
+if (session) refresh(); else landing();
+setInterval(refresh, 1200);
+setInterval(updateClock, 300);
