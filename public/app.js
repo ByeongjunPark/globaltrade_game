@@ -1,6 +1,11 @@
+import { productionFrontier } from './frontier.js';
+
 const root = document.querySelector('#app');
 const status = document.querySelector('#status');
 const notice = document.querySelector('#notice');
+const hostedOrigin = document.querySelector('meta[name="trade-api"]')?.content;
+const pages = location.hostname.endsWith('.github.io');
+const apiOrigin = pages ? hostedOrigin : location.origin;
 const prefCode = new URLSearchParams(location.search).get('code') || '';
 const cssEscape = CSS.escape;
 let session;
@@ -25,12 +30,15 @@ function notify(message, error = false) {
   timer = setTimeout(() => { notice.hidden = true; }, 3800);
 }
 async function api(path, payload) {
-  const response = await fetch('/api/rooms' + path, {
+  if (!apiOrigin) throw new Error('공개 게임 서버를 연결하는 중입니다.');
+  const response = await fetch(apiOrigin + '/api/rooms' + path, {
     method: payload ? 'POST' : 'GET',
     headers: { ...(session ? { Authorization: 'Bearer ' + session.token } : {}), ...(payload ? { 'Content-Type': 'application/json' } : {}) },
     body: payload ? JSON.stringify(payload) : undefined,
   });
-  const result = await response.json();
+  let result;
+  try { result = await response.json(); }
+  catch { throw new Error('게임 서버에 연결할 수 없습니다. 잠시 뒤 다시 시도해 주세요.'); }
   if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
   return result;
 }
@@ -57,6 +65,7 @@ function landing() {
   status.innerHTML = '';
   root.innerHTML =
     '<section class="hero"><div class="eyebrow">고등학교 통합사회</div><h1>세계 무역항</h1><p>자원을 확보하고, 공장을 운영하고, 다른 나라와 교역하세요.</p></section>' +
+    (pages && !apiOrigin ? '<p class="setup-note section" role="status">게임 서버 연결을 준비하고 있습니다.</p>' : '') +
     '<div class="grid section"><section class="card stack"><div class="card-title"><h2>학생 입장</h2></div>' +
     '<form data-form="lookup"><label>수업 코드<input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required value="' + safe(lobby?.code || prefCode) + '"></label><button class="primary">국가 선택</button></form>' +
     (lobby ? '<form data-form="join"><label>국가<select name="country" required><option value="">국가를 선택하세요</option>' +
@@ -102,7 +111,8 @@ function scoreboard() {
 }
 function teacher() {
   const joined = Object.values(state.teams).reduce((total, team) => total + team.workers, 0);
-  const share = location.origin + '/?code=' + state.code;
+  const share = new URL('./', location.href);
+  share.searchParams.set('code', state.code);
   return '<div class="title"><div><p class="muted">수업 운영</p><h1>세계 무역항</h1></div>' +
     '<button class="secondary" data-copy="' + safe(share) + '">학생 입장 링크 복사</button></div>' +
     '<div class="layout"><div class="stack"><section class="card stack"><div class="split"><div><p class="muted">수업 코드</p><h2 class="code">' +
@@ -149,6 +159,69 @@ function comparison(give, take, seller, buyer) {
   return '노동시간 기준 기회비용 (' + rateLabel(give, take) + ') · ' +
     state.countries[seller].name + ' ' + reference(seller) + ' / ' + state.countries[buyer].name + ' ' + reference(buyer);
 }
+function frontierCard(give, take, seller, buyer) {
+  const x = state.products.indexOf(give);
+  const y = state.products.indexOf(take);
+  if (x < 0 || y < 0 || x === y) return '';
+  const pair = [seller, buyer].map((id, index) => {
+    const { land, cotton, ore, seconds, name } = state.countries[id];
+    const workers = state.teams[id].workers;
+    return {
+      name, workers, color: index ? '#245dcc' : '#147352', cost: seconds[x] / seconds[y],
+      points: productionFrontier({
+        workers, seconds: 300, xTime: seconds[x], yTime: seconds[y],
+        xInput: state.inputs[give], yInput: state.inputs[take], stock: { land, cotton, ore },
+      }),
+    };
+  });
+  const maxX = Math.max(1, ...pair.flatMap(country => country.points.map(([value]) => value)));
+  const maxY = Math.max(1, ...pair.flatMap(country => country.points.map(([, value]) => value)));
+  const xAt = value => 41 + 251 * value / maxX;
+  const yAt = value => 138 - 112 * value / maxY;
+  const marks = pair.map((country, index) => {
+    const line = country.points.map(([amountX, amountY]) => xAt(amountX) + ',' + yAt(amountY)).join(' ');
+    return '<polyline points="' + line + '" fill="none" stroke="' + country.color + '" stroke-width="2.8"' +
+      (index ? ' stroke-dasharray="6 4"' : '') + '/>' +
+      country.points.map(([a, b]) => '<circle cx="' + xAt(a) + '" cy="' + yAt(b) +
+        '" r="2.7" fill="' + country.color + '"><title>' + country.name + ' ' + state.goods[give] + ' ' + a + '개, ' +
+        state.goods[take] + ' ' + b + '개</title></circle>').join('');
+  }).join('');
+  const ticks = (max, position, axis) => [...new Set([0, Math.round(max / 2), max])].map(value =>
+    axis === 'x' ? '<text x="' + position(value) + '" y="154" text-anchor="middle">' + value + '</text>' :
+      value ? '<text x="33" y="' + (position(value) + 3) + '" text-anchor="end">' + value + '</text>' : '').join('');
+  const fmt = value => value.toLocaleString('ko-KR', { maximumFractionDigits: 3 });
+  const favorable = pair[0].cost < pair[1].cost
+    ? fmt(pair[0].cost) + ' 초과 · ' + fmt(pair[1].cost) + ' 미만'
+    : '이 수출 방향에는 양국 모두 노동시간을 아끼는 비율이 없어요.';
+  return '<figure class="frontier"><figcaption><strong>생산가능곡선</strong> <small>같은 5분 · 실제 입장 인원 · 시작 자원</small></figcaption>' +
+    '<svg viewBox="0 0 320 179" role="img" aria-label="' + safe(pair.map(country => country.name + ' 노동자 ' + country.workers +
+      '명, ' + state.goods[give] + ' 최대 ' + country.points.at(-1)[0] + '개, ' + state.goods[take] +
+      ' 최대 ' + country.points[0][1] + '개').join(' / ')) + '">' +
+    '<path d="M41 24V138H298 M41 82H292" fill="none" class="chart-grid"/>' +
+    ticks(maxX, xAt, 'x') + ticks(maxY, yAt, 'y') + marks +
+    '<text x="41" y="14">' + state.goods[take] + ' (개)</text><text x="292" y="172" text-anchor="end">' +
+    state.goods[give] + ' (개)</text></svg>' +
+    '<div class="legend">' + pair.map((country, index) => '<span><b style="color:' + country.color + '">' +
+      (index ? '점선 ' : '실선 ') + country.name +
+      '</b> · ' + state.goods[give] + ' 1개를 만들면 ' + state.goods[take] + ' ' + fmt(country.cost) + '개 포기*</span>').join('') + '</div>' +
+    '<p class="chart-range"><strong>서로 유리한 기준 비율</strong> ' + favorable + '</p>' +
+    '<small>* 노동시간으로 환산한 값입니다. 원료가 부족하거나 완제품 단위로 계획하면 실제 가능한 조합은 그래프의 점을 보세요.</small></figure>';
+}
+function effectsCard(trade) {
+  if (!trade.effects) return '';
+  const signed = value => (value > 0 ? '+' : '') + value;
+  const labor = value => value === null ? '—' : value === 0 ? '변화 없음' :
+    Math.abs(value) + '초 ' + (value > 0 ? '절약' : '추가');
+  return '<div class="trade-effects"><h4>이번 거래로 무엇이 달라졌나요?</h4><div class="scroll">' +
+    '<table><thead><tr><th>국가</th><th>자체 생산 대비 노동</th><th>지금 납품 가능</th></tr></thead><tbody>' +
+    ['seller', 'buyer'].map(side => {
+      const effect = trade.effects[side];
+      return '<tr><td>' + state.countries[trade[side]].name + '</td><td>' + labor(effect.labor) +
+        '</td><td>' + signed(effect.delivery) + '건</td></tr>';
+    }).join('') + '</tbody></table></div><small>' +
+    (trade.effects.resourceLimited ? '당시 자원이나 시간이 부족한 경우도 노동시간 차이는 생산표를 기준으로 표시합니다. ' : '') +
+    '납품 가능 건수는 거래 직전과 직후의 창고를 비교한 값입니다.</small></div>';
+}
 function tradeCard(trade) {
   const recipient = trade.buyer === state.me.country;
   const actionable = trade.status === 'pending' && state.phase === 'open' && !state.me.teacher;
@@ -157,9 +230,12 @@ function tradeCard(trade) {
     state.countries[trade.seller].name + ' → ' + state.countries[trade.buyer].name +
     '</h3><span class="pill">' + label + '</span></div><p>' + state.goods[trade.give] + ' ↔ ' + state.goods[trade.take] + '</p>' +
     '<small>' + comparison(trade.give, trade.take, trade.seller, trade.buyer) + '</small>' +
+    (state.products.includes(trade.give) && state.products.includes(trade.take) ?
+      '<details data-trade="' + trade.id + '"><summary>두 나라의 생산가능곡선 보기</summary>' + frontierCard(trade.give, trade.take, trade.seller, trade.buyer) + '</details>' : '') +
     (trade.minimum === null ? '' : '<small>판매 최소 ' + trade.minimum / 100 + (trade.maximum ? ' · 구매 최대 ' + trade.maximum / 100 : '') + '</small>') +
     (trade.rate != null ? '<p>중간값 <strong>' + trade.rate + '</strong> · ' + rateLabel(trade.give, trade.take) + '</p>' : '') +
     (trade.status === 'settled' ? '<p><strong>' + state.goods[trade.give] + ' ' + trade.giveCount + ' ↔ ' + state.goods[trade.take] + ' ' + trade.takeCount + '</strong></p>' : '') +
+    effectsCard(trade) +
     (trade.reason ? '<p>' + safe(trade.reason) + (trade.giveUnit ? ' · 최소 묶음 ' + trade.giveUnit + ':' + trade.takeUnit : '') + '</p>' : '') +
     (actionable && recipient ? '<form data-form="answer" data-id="' + trade.id + '"><div class="two">' +
       rateInput(rateLabel(trade.give, trade.take) + ' 최대') + '<label>받을 ' + state.goods[trade.give] +
@@ -174,11 +250,12 @@ function market() {
     .map(([id, country]) => [id, country.name]));
   const buyer = Object.keys(choices)[0];
   return '<div class="stack">' + (buyer ? '<section class="card stack"><h2>새 교역 제안</h2><form data-form="offer">' +
-    '<label>상대국<select name="buyer">' + options(choices) + '</select></label><div class="two"><label>줄 품목<select name="give">' +
-    options(state.goods) + '</select></label><label>받을 품목<select name="take">' + options(state.goods, 'food') +
-    '</select></label></div><div class="two">' + rateInput(rateLabel('cotton', 'food') + ' 최소') +
+    '<label>상대국<select name="buyer">' + options(choices) + '</select></label><div class="two"><label>내가 줄 제품 또는 원료<select name="give">' +
+    options(state.goods, 'chip') + '</select></label><label>내가 받을 제품 또는 원료<select name="take">' + options(state.goods, 'battery') +
+    '</select></label></div><div class="two">' + rateInput(rateLabel('chip', 'battery') + ' 최소') +
     '<label>줄 수 있는 최대 수량<input name="limit" type="number" min="1" value="2" required></label></div><small data-compare>' +
-    comparison('cotton', 'food', state.me.country, buyer) + '</small><button class="primary">상대국에 제안</button></form></section>' : '') +
+    comparison('chip', 'battery', state.me.country, buyer) + '</small><div data-frontier>' +
+    frontierCard('chip', 'battery', state.me.country, buyer) + '</div><button class="primary">상대국에 제안</button></form></section>' : '') +
     '<h2>우리 국가의 협상</h2>' + (state.trades.map(tradeCard).join('') || '<p class="muted">아직 협상이 없습니다.</p>') + '</div>';
 }
 function delivery() {
@@ -214,6 +291,7 @@ function render(force = false) {
     const drafts = new Map([...root.querySelectorAll('form[data-form]')].map(form => [
       form.dataset.form + (form.dataset.id || ''), new FormData(form),
     ]));
+    const expanded = [...root.querySelectorAll('details[open][data-trade]')].map(item => item.dataset.trade);
     const active = document.activeElement;
     const focus = active?.form ? [active.form.dataset.form, active.form.dataset.id, active.name] : null;
     signature = next;
@@ -223,6 +301,10 @@ function render(force = false) {
       if (!draft) continue;
       for (const [name, value] of draft) if (form.elements[name]) form.elements[name].value = value;
       refreshOffer(form);
+    }
+    for (const id of expanded) {
+      const details = root.querySelector('details[data-trade="' + cssEscape(id) + '"]');
+      if (details) details.open = true;
     }
     if (focus) {
       const [kind, id, name] = focus;
@@ -238,6 +320,7 @@ function refreshOffer(form) {
   if (!give.value || !take.value || !buyer.value) return;
   rate.labels[0].firstChild.nodeValue = rateLabel(give.value, take.value) + ' 최소';
   form.querySelector('[data-compare]').textContent = comparison(give.value, take.value, state.me.country, buyer.value);
+  form.querySelector('[data-frontier]').innerHTML = frontierCard(give.value, take.value, state.me.country, buyer.value);
 }
 async function refresh() {
   if (!session || pending) return;
