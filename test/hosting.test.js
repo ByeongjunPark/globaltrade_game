@@ -1,14 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../hosting/worker.js';
-import { productionFrontier } from '../public/frontier.js';
+import { linearFrontier } from '../public/frontier.js';
 
-test('frontier respects individual worker time and a shared stock cap', () => {
-  const points = productionFrontier({
-    workers: 2, seconds: 90, xTime: 30, yTime: 50,
-    xInput: ['ore', 1], yInput: ['ore', 1], stock: { ore: 3 },
-  });
-  assert.deepEqual(points, [[0, 2], [1, 2], [2, 1], [3, 0]]);
+test('linear frontier keeps opportunity cost constant as workers and allocation change', () => {
+  const labor = { batchSize: 5, xTime: 12, yTime: 16 };
+  const one = linearFrontier({ workers: 1, ...labor });
+  const two = linearFrontier({ workers: 2, ...labor });
+  assert.deepEqual(one, { xMax: 25, yMax: 18.75, numerator: 3, denominator: 4 });
+  assert.deepEqual(two, { xMax: 50, yMax: 37.5, numerator: 3, denominator: 4 });
+  const other = linearFrontier({ workers: 1, batchSize: 5, xTime: 18, yTime: 12 });
+  assert.equal(other.numerator / other.denominator, 1.5);
+  assert.equal(two.yMax / two.xMax, one.yMax / one.xMax);
 });
 
 test('hosted API allows Pages requests and persists classroom state', async () => {

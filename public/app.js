@@ -1,4 +1,4 @@
-import { productionFrontier } from './frontier.js';
+import { linearFrontier } from './frontier.js?v=linear1';
 
 const root = document.querySelector('#app');
 const status = document.querySelector('#status');
@@ -23,6 +23,8 @@ let pending = false;
 let refreshing = false;
 let generation = 0;
 let clockOffset = 0;
+let productionArrival;
+let frontierAllocation = 50;
 
 function safe(value) {
   return String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -61,14 +63,22 @@ function updateClock() {
   }
   const worker = document.querySelector('#worker-progress');
   if (worker && state?.me.job) {
-    const seconds = Math.max(0, Math.ceil((state.me.job.finish - (Date.now() + clockOffset)) / 1000));
-    worker.value = worker.max - Math.min(worker.max, seconds);
-    document.querySelector('#work-seconds').textContent = seconds + '초 남음';
+    const remaining = Math.max(0, (state.me.job.finish - (Date.now() + clockOffset)) / 1000);
+    const progress = Math.max(0, Math.min(1, 1 - remaining / worker.max));
+    const step = progress < .18 ? 'feed' : progress < .75 ? 'assemble' : 'ship';
+    const stage = document.querySelector('.factory-stage');
+    stage.dataset.workPhase = step;
+    worker.value = progress * worker.max;
+    document.querySelector('#work-seconds').textContent = remaining > 0 ? Math.ceil(remaining) + '초 남음' : '입고 확인 중';
+    document.querySelector('[data-work-label]').textContent = { feed: '원료 투입', assemble: '제품 가공', ship: '포장·이송' }[step];
   }
+  const arrival = document.querySelector('[data-production-arrival]');
+  if (arrival && productionArrival && Date.now() >= productionArrival.until) render(true);
 }
 function storeSession(next) {
   generation++;
   teacherPane = 'overview';
+  productionArrival = undefined;
   session = next;
   if (next) sessionStorage.setItem(sessionKey, JSON.stringify(next));
   else sessionStorage.removeItem(sessionKey);
@@ -227,17 +237,33 @@ function lineArt(item) {
   return '<div class="line-art art-' + item + '" aria-hidden="true"><span class="art-ground"></span>' +
     '<span class="art-object"><i></i><i></i><i></i></span><span class="art-belt"><i></i><i></i><i></i></span></div>';
 }
+function factoryStage(job, arrival, stock) {
+  if (!job && !arrival) return '';
+  const product = job?.product || arrival.product;
+  const country = state.countries[state.me.country];
+  const duration = country.seconds[state.products.indexOf(product)];
+  const amount = job ? state.batchSize || 1 : arrival.amount;
+  const phase = job ? 'feed' : 'done';
+  return '<section class="factory-stage art-' + product + (job ? ' stage-active' : ' stage-arrived') + '" data-work-phase="' + phase + '"' +
+    (job ? '' : ' data-production-arrival') + '><div class="factory-stage-image" aria-hidden="true"></div><div class="stage-top">' +
+    '<div><p>' + lineNames[product] + '</p><h2>' + state.goods[product] + (job ? ' 생산 중' : ' 창고 입고') +
+    '</h2></div><span class="stage-cargo">+' + amount + '개</span></div>' +
+    '<div class="factory-flow" aria-hidden="true"><span class="conveyor-roller"></span>' +
+    '<span class="cargo-crate crate-first"></span><span class="cargo-crate crate-second"></span><span class="cargo-crate crate-third"></span>' +
+    '<span class="flow-dock"><i></i></span></div>' +
+    '<div class="stage-status"><div class="split"><strong data-work-label>' + (job ? '원료 투입' : '공동 창고에 입고 완료') + '</strong>' +
+    '<span id="work-seconds">' + (job ? '' : '창고 ' + stock[product] + '개') + '</span></div>' +
+    (job ? '<progress aria-label="생산 진행률" id="worker-progress" max="' + duration + '" value="0"></progress>' : '') +
+    '</div></section>';
+}
 function factory() {
   const { country: id, job } = state.me;
   const stock = state.teams[id].stock;
   const country = state.countries[id];
   const batch = state.batchSize || 1;
-  return '<div class="stack"><div class="factory-heading split"><h2>생산라인</h2><p>한 번에 한 작업 · 작업당 ' + batch + '개</p></div>' +
-    (job ? '<section class="card stack running-job"><div class="split"><h2>' + state.goods[job.product] +
-      ' 생산 중</h2><span class="pill" id="work-seconds"></span></div><progress aria-label="생산 진행률" id="worker-progress" max="' +
-      country.seconds[state.products.indexOf(job.product)] + '" value="0"></progress><small>완성되면 공동 창고에 ' +
-      batch + '개가 들어갑니다.</small></section>' : '') +
-    '<div class="factory-grid">' + state.products.map((key, index) => {
+  const arrival = productionArrival && Date.now() < productionArrival.until ? productionArrival : null;
+  return '<div class="stack factory-workspace"><div class="factory-heading split"><h2>생산라인</h2><p>작업당 ' + batch + '개 · 동시에 한 작업</p></div>' +
+    factoryStage(job, arrival, stock) + '<div class="factory-grid">' + state.products.map((key, index) => {
       const [resource, count] = state.inputs[key];
       const short = stock[resource] < count;
       const running = job?.product === key;
@@ -260,64 +286,88 @@ function rateInput(label) {
     '<div class="quote-choices" aria-label="자주 쓰는 비율">' + [0.5, 0.75, 1, 1.25, 1.5, 2].map(rate =>
       '<button type="button" class="secondary compact" data-rate="' + rate + '">' + rate + '</button>').join('') + '</div></div>';
 }
-function comparison(give, take, seller, buyer) {
-  const a = state.products.indexOf(give);
-  const b = state.products.indexOf(take);
-  if (a < 0 || b < 0 || a === b) return '서로 다른 완제품 두 가지를 골라 비교하세요.';
-  const reference = country => {
-    const seconds = state.countries[country].seconds;
-    return (seconds[a] / seconds[b]).toLocaleString('ko-KR', { maximumFractionDigits: 3 });
-  };
-  return '노동시간 기준 기회비용 (' + rateLabel(give, take) + ') · ' +
-    state.countries[seller].name + ' ' + reference(seller) + ' / ' + state.countries[buyer].name + ' ' + reference(buyer);
+const marketNumber = value => value.toLocaleString('ko-KR', { maximumFractionDigits: 2 });
+function exactCost({ numerator, denominator }) {
+  return denominator === 1 ? String(numerator) : numerator + '/' + denominator;
 }
 function frontierCard(give, take, seller, buyer) {
   const x = state.products.indexOf(give);
   const y = state.products.indexOf(take);
-  if (x < 0 || y < 0 || x === y) return '';
-  const pair = [seller, buyer].map((id, index) => {
-    const { land, cotton, ore, rates, seconds, name } = state.countries[id];
+  if (x === y || x < 0 || y < 0) return '<p class="muted">서로 다른 제품 두 가지를 고르면 양국의 생산가능곡선이 나옵니다.</p>';
+  const own = state.me.country === buyer ? buyer : seller;
+  const other = own === seller ? buyer : seller;
+  const pair = [own, other].map((id, index) => {
+    const { seconds, name } = state.countries[id];
     const workers = state.teams[id].workers;
-    return {
-      name, workers, color: index ? '#245dcc' : '#147352', cost: seconds[x] / seconds[y],
-      points: productionFrontier({
-        workers, seconds: 300, xTime: seconds[x], yTime: seconds[y],
-        xInput: state.inputs[give], yInput: state.inputs[take], stock: { land, cotton, ore, rates },
-      }).map(([a, b]) => [a * (state.batchSize || 1), b * (state.batchSize || 1)]),
+    return { id, name, xTime: seconds[x], yTime: seconds[y], color: index ? '#8f4bbc' : '#076456',
+      ...linearFrontier({ workers, batchSize: state.batchSize || 1, xTime: seconds[x], yTime: seconds[y] }),
     };
   });
-  const maxX = Math.max(1, ...pair.flatMap(country => country.points.map(([value]) => value)));
-  const maxY = Math.max(1, ...pair.flatMap(country => country.points.map(([, value]) => value)));
-  const xAt = value => 41 + 251 * value / maxX;
-  const yAt = value => 138 - 112 * value / maxY;
-  const marks = pair.map((country, index) => {
-    const line = country.points.map(([amountX, amountY]) => xAt(amountX) + ',' + yAt(amountY)).join(' ');
-    return '<polyline points="' + line + '" fill="none" stroke="' + country.color + '" stroke-width="2.8"' +
-      (index ? ' stroke-dasharray="6 4"' : '') + '/>' +
-      country.points.map(([a, b]) => '<circle cx="' + xAt(a) + '" cy="' + yAt(b) +
-        '" r="2.7" fill="' + country.color + '"><title>' + country.name + ' ' + state.goods[give] + ' ' + a + '개, ' +
-        state.goods[take] + ' ' + b + '개</title></circle>').join('');
+  const sellerCurve = pair.find(country => country.id === seller);
+  const buyerCurve = pair.find(country => country.id === buyer);
+  const xName = state.goods[give];
+  const yName = state.goods[take];
+  const axisMaximum = field => Math.max(5, Math.ceil(Math.max(...pair.map(country => country[field])) / 5) * 5);
+  const maxX = axisMaximum('xMax');
+  const maxY = axisMaximum('yMax');
+  const xAt = value => 47 + 389 * value / maxX;
+  const yAt = value => 171 - 131 * value / maxY;
+  const ticks = (max, position, axis) => [0, max / 5, max * 2 / 5, max * 3 / 5, max * 4 / 5, max].map(value => {
+    const pixel = position(value);
+    return axis === 'x' ? '<path d="M' + pixel + ' 40V171"/><text x="' + pixel + '" y="190" text-anchor="middle">' + value + '</text>' :
+      value ? '<path d="M47 ' + pixel + 'H436"/><text x="39" y="' + (pixel + 4) + '" text-anchor="end">' + value + '</text>' : '';
   }).join('');
-  const ticks = (max, position, axis) => [...new Set([0, Math.round(max / 2), max])].map(value =>
-    axis === 'x' ? '<text x="' + position(value) + '" y="154" text-anchor="middle">' + value + '</text>' :
-      value ? '<text x="33" y="' + (position(value) + 3) + '" text-anchor="end">' + value + '</text>' : '').join('');
-  const fmt = value => value.toLocaleString('ko-KR', { maximumFractionDigits: 3 });
-  const favorable = pair[0].cost < pair[1].cost
-    ? fmt(pair[0].cost) + ' 초과 · ' + fmt(pair[1].cost) + ' 미만'
-    : '이 수출 방향에는 양국 모두 노동시간을 아끼는 비율이 없어요.';
-  return '<figure class="frontier"><figcaption><strong>생산가능곡선</strong> <small>같은 5분 · 실제 입장 인원 · 원료 자동 보충 포함</small></figcaption>' +
-    '<svg viewBox="0 0 320 179" role="img" aria-label="' + safe(pair.map(country => country.name + ' 노동자 ' + country.workers +
-      '명, ' + state.goods[give] + ' 최대 ' + country.points.at(-1)[0] + '개, ' + state.goods[take] +
-      ' 최대 ' + country.points[0][1] + '개').join(' / ')) + '">' +
-    '<path d="M41 24V138H298 M41 82H292" fill="none" class="chart-grid"/>' +
-    ticks(maxX, xAt, 'x') + ticks(maxY, yAt, 'y') + marks +
-    '<text x="41" y="14">' + state.goods[take] + ' (개)</text><text x="292" y="172" text-anchor="end">' +
-    state.goods[give] + ' (개)</text></svg>' +
-    '<div class="legend">' + pair.map((country, index) => '<span><b style="color:' + country.color + '">' +
-      (index ? '점선 ' : '실선 ') + country.name +
-      '</b> · ' + state.goods[give] + ' 1개를 만들면 ' + state.goods[take] + ' ' + fmt(country.cost) + '개 포기*</span>').join('') + '</div>' +
-    '<p class="chart-range"><strong>서로 유리한 기준 비율</strong> ' + favorable + '</p>' +
-    '<small>* 노동시간으로 환산한 값입니다. 원료가 부족하거나 완제품 단위로 계획하면 실제 가능한 조합은 그래프의 점을 보세요.</small></figure>';
+  const allocation = frontierAllocation / 100;
+  const marks = pair.map((country, index) => {
+    const { xMax, yMax, color, name } = country;
+    const left = xAt(0);
+    const bottom = yAt(0);
+    const right = xAt(xMax);
+    const top = yAt(yMax);
+    return '<line data-series="' + country.id + '" x1="' + left + '" y1="' + top + '" x2="' + right + '" y2="' + bottom +
+      '" stroke="' + color + '" stroke-width="3.4" ' + (index ? 'stroke-dasharray="8 5"' : '') + '>' +
+      '<title>' + name + ' · 가로 절편 ' + marketNumber(xMax) + ', 세로 절편 ' + marketNumber(yMax) + '</title></line>' +
+      '<circle data-frontier-dot data-x0="' + left + '" data-x1="' + right + '" data-y0="' + top + '" data-y1="' + bottom +
+      '" cx="' + xAt(xMax * allocation) + '" cy="' + yAt(yMax * (1 - allocation)) + '" r="5.5" fill="white" stroke="' +
+      color + '" stroke-width="2.3"/>';
+  }).join('');
+  const favorable = sellerCurve.numerator * buyerCurve.denominator < buyerCurve.numerator * sellerCurve.denominator
+    ? exactCost(sellerCurve) + ' &lt; 교환하는 ' + yName + ' 수량 &lt; ' + exactCost(buyerCurve)
+    : '두 나라가 모두 유리한 비율이 없어요. 주고받는 방향을 바꿔 보세요.';
+  const label = own === state.me.country ? ['우리 나라', '상대국'] : ['제안국', '응답국'];
+  return '<figure class="frontier linear-frontier"><figcaption><strong>두 나라의 생산가능곡선</strong>' +
+    '<small>각 나라에 입장한 인원 × 노동 1분 · 원료 충분 · 소수 단위 생산 가능</small></figcaption>' +
+    '<svg viewBox="0 0 470 217" role="img" aria-label="' + safe(xName + '과 ' + yName + '의 생산가능곡선. ' +
+      pair.map(country => country.name + '의 ' + xName + ' 최대 ' + marketNumber(country.xMax) + '개, ' + yName +
+        ' 최대 ' + marketNumber(country.yMax) + '개').join(' / ')) + '">' +
+    '<g class="ppf-grid">' + ticks(maxX, xAt, 'x') + ticks(maxY, yAt, 'y') + '</g>' +
+    '<path class="ppf-axes" d="M47 35V171H446" fill="none"/>' + marks +
+    '<text x="47" y="21">' + yName + ' (개)</text><text x="436" y="209" text-anchor="end">' + xName + ' (개)</text></svg>' +
+    '<div class="ppf-legend">' + pair.map((country, index) => '<div class="ppf-country" data-country="' + country.id +
+      '"><strong><i aria-hidden="true" class="' + (index ? 'dashed' : 'solid') + '"></i>' + country.name + ' <small>' + label[index] + '</small></strong>' +
+      '<span>' + xName + ' 1개를 더 만들면 <b>' + yName + ' ' + exactCost(country) + '개</b>를 포기</span>' +
+      '<small>생산시간 ' + country.xTime + '초 ÷ ' + country.yTime + '초 = ' + exactCost(country) + '</small>' +
+      '<small>최대 생산량 · ' + xName + ' ' + marketNumber(country.xMax) + '개 / ' + yName + ' ' + marketNumber(country.yMax) + '개</small>' +
+      '<output data-frontier-output data-xname="' + xName + '" data-yname="' + yName + '" data-xmax="' + country.xMax + '" data-ymax="' +
+      country.yMax + '">' + xName + ' ' + marketNumber(country.xMax * allocation) + '개 · ' + yName + ' ' +
+      marketNumber(country.yMax * (1 - allocation)) + '개</output></div>').join('') + '</div>' +
+    '<label class="ppf-slider">' + xName + '에 쓰는 노동 <output data-frontier-percent>' + frontierAllocation + '%</output>' +
+    '<input type="range" min="0" max="100" step="10" value="' + frontierAllocation + '" data-frontier-allocation></label>' +
+    '<p class="chart-range"><strong>양국에 유리한 기준 · ' + xName + ' 1개당</strong> ' + favorable + '</p>' +
+    '<small>직선의 기울기가 일정해 생산 조합을 바꿔도 기회비용은 같습니다. 실제 공장 가동에는 창고 원료와 생산 묶음이 적용됩니다.</small></figure>';
+}
+function updateFrontierAllocation(figure, value) {
+  const share = value / 100;
+  figure.querySelector('[data-frontier-percent]').textContent = value + '%';
+  for (const point of figure.querySelectorAll('[data-frontier-dot]')) {
+    const { x0, x1, y0, y1 } = point.dataset;
+    point.setAttribute('cx', Number(x0) + (x1 - x0) * share);
+    point.setAttribute('cy', Number(y0) + (y1 - y0) * share);
+  }
+  for (const output of figure.querySelectorAll('[data-frontier-output]')) {
+    const { xname, yname, xmax, ymax } = output.dataset;
+    output.textContent = xname + ' ' + marketNumber(xmax * share) + '개 · ' + yname + ' ' + marketNumber(ymax * (1 - share)) + '개';
+  }
 }
 function effectsCard(trade) {
   if (!trade.effects) return '';
@@ -342,9 +392,10 @@ function tradeCard(trade) {
   return '<article class="card stack trade ' + trade.status + '"><div class="split"><h3>' +
     state.countries[trade.seller].name + ' → ' + state.countries[trade.buyer].name +
     '</h3><span class="pill">' + label + '</span></div><p>' + state.goods[trade.give] + ' ↔ ' + state.goods[trade.take] + '</p>' +
-    '<small>' + comparison(trade.give, trade.take, trade.seller, trade.buyer) + '</small>' +
     (state.products.includes(trade.give) && state.products.includes(trade.take) ?
-      '<details data-trade="' + trade.id + '"><summary>두 나라의 생산가능곡선 보기</summary>' + frontierCard(trade.give, trade.take, trade.seller, trade.buyer) + '</details>' : '') +
+      (recipient && actionable ? frontierCard(trade.give, trade.take, trade.seller, trade.buyer) :
+        '<details data-trade="' + trade.id + '"><summary>두 나라의 생산가능곡선 보기</summary>' +
+        frontierCard(trade.give, trade.take, trade.seller, trade.buyer) + '</details>') : '') +
     (trade.minimum === null ? '' : '<small>판매 최소 ' + trade.minimum / 100 + (trade.maximum ? ' · 구매 최대 ' + trade.maximum / 100 : '') + '</small>') +
     (trade.rate != null ? '<p>중간값 <strong>' + trade.rate + '</strong> · ' + rateLabel(trade.give, trade.take) + '</p>' : '') +
     (trade.status === 'settled' ? '<p><strong>' + state.goods[trade.give] + ' ' + trade.giveCount + ' ↔ ' + state.goods[trade.take] + ' ' + trade.takeCount + '</strong></p>' : '') +
@@ -382,11 +433,10 @@ function market() {
     (buyer ? '<section class="card stack market-form"><div><h2>새 교역 제안</h2><p class="muted">상대와 제품을 고르고 받아들일 조건을 제시하세요.</p></div><form data-form="offer">' +
     '<label>상대국<select name="buyer">' + options(choices) + '</select></label><div class="two"><label>내가 줄 제품<select name="give">' +
     options(finishedGoods, give) + '</select></label><label>내가 받을 제품<select name="take">' + options(finishedGoods, take) +
-    '</select></label></div><div class="exchange-strip" data-exchange>' + offerSummary(give, take) + '</div><div class="two">' +
-    rateInput(rateLabel(give, take) + ' 최소') + '<label>줄 수 있는 최대 수량<input name="limit" type="number" min="1" max="' +
-    stock[give] + '" value="' + Math.min(stock[give], state.batchSize || 1) + '" required></label></div><small data-compare>' +
-    comparison(give, take, state.me.country, buyer) + '</small><div data-frontier>' +
-    frontierCard(give, take, state.me.country, buyer) + '</div><button class="primary"' + (!stock[give] ? ' disabled' : '') + '>상대국에 제안</button></form></section>' :
+    '</select></label></div><div class="exchange-strip" data-exchange>' + offerSummary(give, take) + '</div><div data-frontier>' +
+    frontierCard(give, take, state.me.country, buyer) + '</div><div class="two">' + rateInput(rateLabel(give, take) + ' 최소') +
+    '<label>줄 수 있는 최대 수량<input name="limit" type="number" min="1" max="' + stock[give] +
+    '" value="' + Math.min(stock[give], state.batchSize || 1) + '" required></label></div><button class="primary"' + (!stock[give] ? ' disabled' : '') + '>상대국에 제안</button></form></section>' :
     '<section class="card"><p>다른 나라 학생이 입장하면 제안할 수 있습니다.</p></section>') +
     '<h2>보낸 제안과 거래 기록</h2>' + (history.map(tradeCard).join('') || '<p class="muted">기록된 협상이 없습니다.</p>') + '</div>';
 }
@@ -410,6 +460,26 @@ function warehouse(team) {
     state.products.map(item => '<tr><td>' + state.goods[item] + '</td><td>' + state.me.produced[item] +
       '</td><td>' + team.produced[item] + '</td></tr>').join('') + '</tbody></table></div></section>';
 }
+function waitingRoom(country, team) {
+  const quickest = state.products[country.seconds.indexOf(Math.min(...country.seconds))];
+  const batch = state.batchSize || 1;
+  const lessons = [
+    { icon: quickest, title: '공장에서 만들기', copy: '생산할 제품을 고르면 원료가 투입돼요. 작업이 끝나면 완제품 ' + batch + '개가 나라의 공동 창고에 들어갑니다.' },
+    { icon: 'exchange', title: '무역항에서 바꾸기', copy: '어느 나라에 무엇을 줄지 고르세요. 두 나라의 생산가능곡선에서 무엇을 얼마나 포기하는지 확인하고 교역비율을 제시하세요.' },
+    { icon: 'delivery', title: '납품처에서 점수 얻기', copy: '식량과 직물로 생활물자 세트, 배터리와 반도체로 전자기기 세트를 완성해 납품하세요.' },
+  ];
+  return '<div class="stack lobby-guide"><section class="lobby-dock"><div><span class="teacher-phase">시장 개장 대기 중</span><h2>' +
+    country.name + ' 항구에 오신 것을 환영합니다</h2><p>항구에 생활물자와 전자기기 주문이 들어왔어요. ' +
+    '동료와 창고를 채우고, 부족한 물건은 다른 나라에서 구하세요.</p></div>' + harborScene() + '</section>' +
+    '<section class="lobby-brief card stack"><div class="split"><h2>우리 나라에서 시작해요</h2><span class="pill">팀원 ' +
+    team.workers + '/' + team.seats + '명 입장</span></div><p>' + country.note + '에 강점이 있어요. 우리 공장에서 가장 빠르게 만들 수 있는 제품은 <strong>' +
+    state.goods[quickest] + '</strong>입니다.</p></section>' +
+    '<section class="stack"><div><h2>게임 방법</h2><p class="muted">시장이 열리면 생산, 교역, 납품을 원하는 순서로 할 수 있어요.</p></div>' +
+    '<div class="lobby-steps">' + lessons.map(lesson => '<article class="card">' +
+      (state.products.includes(lesson.icon) ? lineArt(lesson.icon) : '<div class="guide-symbol guide-' + lesson.icon + '" aria-hidden="true"><i></i><i></i><i></i></div>') +
+      '<h3>' + lesson.title + '</h3><p>' + lesson.copy + '</p></article>').join('') + '</div></section>' +
+    '<details class="card lobby-map"><summary>세계 자원 지도 미리 보기</summary><div class="section">' + countryCards() + '</div></details></div>';
+}
 function student() {
   const team = state.teams[state.me.country];
   const country = state.countries[state.me.country];
@@ -418,8 +488,7 @@ function student() {
     '</span><div><h1>' + country.name + '</h1><p class="muted">' +
     (state.classroom ? classroomLabel(state.classroom) + ' · ' : '') + safe(state.me.name) + ' · 인적 자원 ' + team.workers +
     '명</p></div></div><span class="pill nation-score">납품 ' + team.score + '점</span></div>' +
-    (state.phase === 'waiting' ? '<section class="card stack"><h2>시장 개장 대기 중</h2><p class="muted">개장하면 공장, 무역항, 납품처를 함께 이용할 수 있습니다.</p></section><div class="section">' +
-      countryCards() + '</div>' : state.phase === 'closed' ? '<div class="stack">' + groupAnalysis(state.me.country) + scoreboard() + '</div><div class="stack section"><h2>우리 국가의 협상</h2>' + state.trades.map(tradeCard).join('') + '</div>' :
+    (state.phase === 'waiting' ? waitingRoom(country, team) : state.phase === 'closed' ? '<div class="stack">' + groupAnalysis(state.me.country) + scoreboard() + '</div><div class="stack section"><h2>우리 국가의 협상</h2>' + state.trades.map(tradeCard).join('') + '</div>' :
       '<nav class="tabs" aria-label="시장 메뉴">' + Object.entries({ factory: '공장', market: '무역항', delivery: '납품처', map: '자원 지도' }).map(([key, name]) =>
         '<button data-tab="' + key + '"' + (tab === key ? ' aria-current="page"' : '') + '>' + name +
         (key === 'market' && incoming ? ' <span class="tab-count" aria-label="새 제안 ' + incoming + '건">' + incoming + '</span>' : '') + '</button>').join('') +
@@ -474,8 +543,19 @@ function refreshOffer(form) {
   submit.disabled = !stock || give.value === take.value;
   rate.labels[0].firstChild.nodeValue = rateLabel(give.value, take.value) + ' 최소';
   form.querySelector('[data-exchange]').innerHTML = offerSummary(give.value, take.value);
-  form.querySelector('[data-compare]').textContent = comparison(give.value, take.value, state.me.country, buyer.value);
   form.querySelector('[data-frontier]').innerHTML = frontierCard(give.value, take.value, state.me.country, buyer.value);
+}
+function receiveState(next) {
+  if (next.me.produced && state?.code === next.code && state.me.produced) {
+    const product = next.products.find(key => next.me.produced[key] > state.me.produced[key]);
+    if (product) {
+      const amount = next.me.produced[product] - state.me.produced[product];
+      productionArrival = { product, amount, until: Date.now() + 3700 };
+      if (tab !== 'factory') notify(next.goods[product] + ' ' + amount + '개가 공동 창고에 입고됐습니다.');
+    }
+  }
+  state = next;
+  clockOffset = state.now - Date.now();
 }
 async function refresh() {
   if (!session || pending || refreshing) return;
@@ -484,8 +564,7 @@ async function refresh() {
   try {
     const next = await api('/' + session.code);
     if (current !== generation || pending || (state && next.now < state.now)) return;
-    state = next;
-    clockOffset = state.now - Date.now();
+    receiveState(next);
     render();
   } catch (error) {
     if (current !== generation) return;
@@ -512,13 +591,17 @@ async function withRequest(button, callback) {
 }
 function act(action, payload = {}) {
   return api('/' + session.code + '/action', { ...payload, action }).then(next => {
-    state = next;
+    receiveState(next);
     if (state.me.teacher && action === 'close') teacherPane = 'overview';
-    clockOffset = state.now - Date.now();
     render(true);
     notify(action === 'produce' ? '생산을 시작했습니다.' : action === 'offer' ? '교역 제안을 보냈습니다.' : '처리했습니다.');
   });
 }
+document.addEventListener('input', event => {
+  if (!event.target.hasAttribute('data-frontier-allocation')) return;
+  frontierAllocation = Number(event.target.value);
+  updateFrontierAllocation(event.target.closest('figure'), frontierAllocation);
+});
 document.addEventListener('change', event => {
   if (['give', 'take', 'buyer'].includes(event.target.name) && event.target.form) refreshOffer(event.target.form);
 });

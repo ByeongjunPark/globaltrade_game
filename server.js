@@ -39,6 +39,7 @@ const assets = {
   '/teacher/': ['../teacher/index.html', 'text/html'],
   '/public/style.css': ['style.css', 'text/css'],
   '/rules.js': ['../rules.js', 'text/javascript'],
+  '/public/industrial-districts.webp': ['industrial-districts.webp', 'image/webp'],
   '/public/frontier.js': ['frontier.js', 'text/javascript'],
   '/public/app.js': ['app.js', 'text/javascript'],
 };
@@ -50,7 +51,7 @@ const server = createServer(async (incoming, response) => {
     if (incoming.method === 'GET' && asset && Array.isArray(asset)) {
       const [file, type] = asset;
       const contents = readFileSync(new URL('./public/' + file, import.meta.url));
-      response.writeHead(200, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.writeHead(200, { 'Content-Type': type.startsWith('image/') ? type : type + '; charset=utf-8', 'Cache-Control': 'no-store' });
       return response.end(contents);
     }
     const request = new Request(url, {
