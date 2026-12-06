@@ -51,6 +51,7 @@ test('hosted API allows Pages requests and persists classroom state', async () =
   });
   const read = key => call(path, { headers: { Authorization: 'Bearer ' + key } }).then(r => r.json());
   assert.equal((await read(room.token)).phase, 'waiting');
+  assert.equal((await read(room.token)).autoAppraise, true);
   const kr1 = await (await post('/join', { country: 'kr', name: 'K1' })).json();
   const kr2 = await (await post('/join', { country: 'kr', name: 'K2' })).json();
   const jp = await (await post('/join', { country: 'jp', name: 'J1' })).json();
@@ -64,29 +65,48 @@ test('hosted API allows Pages requests and persists classroom state', async () =
   fixture.started -= 380_000;
   fixture.ends += 120_000;
   fixture.players[kr1.token].job.finish = fixture.players[kr2.token].job.finish = Date.now() - 1;
-  fixture.teams.jp.stock.chip = 10;
+  fixture.teams.jp.stock.chip = 100;
   objects.set(key, { etag: record.etag, body: JSON.stringify(snapshot) });
   const finished = await read(kr1.token);
-  assert.equal(finished.me.produced.battery, 5);
-  assert.equal(finished.teams.kr.produced.battery, 10);
-  assert.equal(finished.teams.kr.stock.battery, 10);
-  assert.equal(finished.teams.kr.stock.ore, 6);
-  assert.equal((await read(kr2.token)).teams.kr.stock.ore, 6);
+  assert.equal(finished.me.produced.battery, 50);
+  assert.equal(finished.teams.kr.produced.battery, 100);
+  assert.equal(finished.teams.kr.stock.battery, 100);
+  assert.equal(finished.teams.kr.stock.ore, 60);
+  assert.equal((await read(kr2.token)).teams.kr.stock.ore, 60);
   const offer = await (await post('/action', {
-    action: 'offer', buyer: 'jp', give: 'battery', take: 'chip', rate: '0.75', limit: 5,
+    action: 'offer', buyer: 'jp', give: 'battery', take: 'chip', rate: '0.75',
   }, kr1.token)).json();
   const answers = await Promise.all([jp, jp].map(actor => post('/action', {
-    action: 'answer', id: offer.trades[0].id, rate: '1.25', limit: 5,
+    action: 'answer', id: offer.trades[0].id, rate: '1.25',
   }, actor.token)));
   assert.deepEqual(answers.map(r => r.status).sort(), [200, 409]);
+  const id = offer.trades[0].id;
+  const proposed = await read(kr1.token);
+  assert.equal(proposed.trades[0].status, 'confirming');
+  assert.equal(proposed.trades[0].giveCount, 50);
+  assert.equal(proposed.teams.kr.stock.battery, 100);
+  assert.equal(proposed.teams.kr.stock.chip, 0);
+  const postQuantity = (action, actor, revision, bundles) => post('/action', { action, id, revision, bundles }, actor.token);
+  assert.equal((await postQuantity('confirm', kr1, 1)).status, 200);
+  const resized = await (await postQuantity('resize', jp, 1, 30)).json();
+  assert.equal(resized.trades[0].sellerConfirmed, false);
+  assert.equal(resized.trades[0].quantityRevision, 2);
+  assert.equal((await postQuantity('confirm', kr1, 1)).status, 409);
+  assert.equal((await postQuantity('confirm', jp, 2)).status, 200);
+  assert.equal((await read(kr2.token)).teams.kr.stock.battery, 100);
+  assert.equal((await postQuantity('confirm', kr1, 2)).status, 200);
   const traded = await read(kr1.token);
-  assert.deepEqual(traded.trades[0].effects.seller, { labor: 4, value: 10, delivery: 5 });
-  assert.deepEqual(traded.trades[0].effects.buyer, { labor: 6, value: -10, delivery: 5 });
-  assert.equal(traded.teams.kr.stock.battery, 5);
-  assert.equal(traded.teams.kr.stock.chip, 5);
-  assert.equal(traded.teams.kr.produced.battery, 10);
-  const delivered = await (await post('/action', { action: 'deliver', order: 'tech', quantity: 5 }, kr2.token)).json();
-  assert.equal(delivered.teams.kr.fulfilled.tech, 5);
-  assert.equal(delivered.teams.kr.score, 50);
-  assert.equal(delivered.teams.kr.stock.battery, 0);
+  assert.equal(traded.trades[0].status, 'settled');
+  assert.deepEqual(traded.trades[0].effects.seller, { labor: 2.4, value: 60, delivery: 30, appraisal: 300 });
+  assert.deepEqual(traded.trades[0].effects.buyer, { labor: 3.6, value: -60, delivery: 30, appraisal: 300 });
+  assert.equal(traded.teams.kr.stock.battery, 70);
+  assert.equal(traded.teams.kr.stock.chip, 30);
+  assert.equal(traded.teams.kr.produced.battery, 100);
+  assert.equal(traded.teams.kr.score, 300);
+  assert.equal((await post('/action', { action: 'deliver', order: 'tech', quantity: 1 }, kr2.token)).status, 409);
+  const closed = await (await post('/action', { action: 'close' }, room.token)).json();
+  assert.equal(closed.teams.kr.score, 300);
+  assert.equal(closed.teams.kr.fulfilled.tech, 30);
+  assert.equal(closed.teams.kr.stock.battery, 70);
+  assert.equal(closed.teams.kr.stock.chip, 30);
 });

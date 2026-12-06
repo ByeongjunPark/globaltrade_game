@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { baseline, baselinePlan, capacity, countries, currentRules, quote, settle } from '../rules.js';
+import { baseline, baselinePlan, capacity, countries, currentRules, portRules, quote, settle } from '../rules.js';
 
 test('headcount plans allocate every student exactly once', () => {
   for (let size = 18; size <= 24; size++) {
@@ -16,6 +16,7 @@ test('headcount plans allocate every student exactly once', () => {
 
 test('midpoint settlement uses exact whole goods and rejects unworkable offers', () => {
   assert.deepEqual(settle(quote('0.75'), quote('1.25'), 6, 6, 4, 3), { rate: 1, give: 3, take: 3 });
+  assert.deepEqual(settle(quote('1.25'), quote('1.75'), 10, 15, 10, 10, true), { rate: 1.5, give: 2, take: 3 });
   assert.deepEqual(settle(quote('1'), quote('1.4'), 6, 6, 6, 6), { rate: 1.2, give: 5, take: 6 });
   assert.equal(settle(quote(1.25), quote(1), 10, 10, 10, 10).reason, '제안 범위가 겹치지 않음');
   assert.equal(settle(quote(1.01), quote(1.02), 7, 7, 7, 7).giveUnit, 200);
@@ -30,6 +31,8 @@ test('self-production baseline respects worker time, raw materials and orders', 
   assert.deepEqual(baselinePlan('br', 1, 28, currentRules), { score: 25, living: 5, tech: 0 });
   assert.deepEqual(baselinePlan('br', 1, 27, currentRules), { score: 0, living: 0, tech: 0 });
   assert.equal(currentRules.orders.tech.limit, 50);
+  assert.deepEqual(baselinePlan('br', 1, 28, portRules), { score: 250, living: 50, tech: 0 });
+  assert.equal(portRules.orders.tech.limit, 500);
 });
 
 test('HTTP play keeps workers distinct and prohibits raw material deals', async () => {

@@ -28,6 +28,17 @@ const factoryCountries = Object.fromEntries(Object.entries(countries).map(([id, 
 const factoryOrders = Object.fromEntries(Object.entries(orders).map(([id, order]) => [id, { ...order, limit: 50 }]));
 export const currentRules = { batchSize: 5, countries: factoryCountries, orders: factoryOrders };
 export const originalRules = { batchSize: 1, countries, orders };
+const resourcePack = 10;
+export const portRules = {
+  batchSize: currentRules.batchSize * resourcePack,
+  resourcePack,
+  countries: Object.fromEntries(Object.entries(factoryCountries).map(([id, country]) => [id, {
+    ...country, land: country.land * resourcePack, cotton: country.cotton * resourcePack, ore: country.ore * resourcePack,
+  }])),
+  orders: Object.fromEntries(Object.entries(factoryOrders).map(([id, order]) => [id, {
+    ...order, limit: order.limit * resourcePack,
+  }])),
+};
 const headcounts = {
   18: [4, 3, 3, 3, 3, 2], 19: [4, 4, 3, 3, 3, 2], 20: [4, 4, 4, 3, 3, 2],
   21: [5, 4, 4, 3, 3, 2], 22: [5, 4, 4, 4, 3, 2], 23: [5, 5, 4, 4, 3, 2],
@@ -51,7 +62,7 @@ export function quote(value) {
 function gcd(a, b) {
   return b === 0 ? a : gcd(b, a % b);
 }
-export function settle(minimum, maximum, sellerStock, buyerStock, sellerLimit, buyerLimit) {
+export function settle(minimum, maximum, sellerStock, buyerStock, sellerLimit, buyerLimit, oneBundle = false) {
   if (minimum > maximum) return { reason: '제안 범위가 겹치지 않음' };
   const sum = minimum + maximum;
   const divisor = gcd(sum, 200);
@@ -59,27 +70,30 @@ export function settle(minimum, maximum, sellerStock, buyerStock, sellerLimit, b
   const takeUnit = sum / divisor;
   const count = Math.min(Math.floor(Math.min(sellerStock, sellerLimit, buyerLimit) / giveUnit), Math.floor(buyerStock / takeUnit));
   if (count < 1) return { reason: '교환할 정수 묶음 또는 재고 부족', rate: sum / 200, giveUnit, takeUnit };
-  return { rate: sum / 200, give: count * giveUnit, take: count * takeUnit };
+  const bundles = oneBundle ? 1 : count;
+  return { rate: sum / 200, give: bundles * giveUnit, take: bundles * takeUnit };
 }
 export function baseline(countryId, workers, time) {
   return baselinePlan(countryId, workers, time).score;
 }
 
 export function baselinePlan(countryId, workers, time, rules = originalRules) {
-  const { countries, orders, batchSize } = rules;
+  const { countries, orders, batchSize, resourcePack = 1 } = rules;
   const country = countries[countryId];
   const empty = { score: 0, living: 0, tech: 0 };
   if (!workers || !time) return empty;
-  const cotton = country.cotton + Math.floor(time / country.rates.cotton);
-  const ore = country.ore + Math.floor(time / country.rates.ore);
+  const stock = { ...country, land: Math.floor(country.land / resourcePack),
+    cotton: Math.floor(country.cotton / resourcePack), ore: Math.floor(country.ore / resourcePack) };
+  const cotton = stock.cotton + Math.floor(time / country.rates.cotton);
+  const ore = stock.ore + Math.floor(time / country.rates.ore);
   const candidates = [];
-  for (let living = 0; living <= Math.min(Math.floor(orders.living.limit / batchSize), country.land, cotton); living++) {
+  for (let living = 0; living <= Math.min(Math.floor(orders.living.limit / batchSize), stock.land, cotton); living++) {
     for (let tech = 0; tech <= Math.min(Math.floor(orders.tech.limit / batchSize), Math.floor(ore / 2)); tech++) {
       candidates.push({ score: batchSize * (living * orders.living.points + tech * orders.tech.points), counts: [living, living, tech, tech] });
     }
   }
   for (const { score, counts } of candidates.sort((a, b) => b.score - a.score)) {
-    if (canSchedule({ counts, times: country.seconds, resources: ['land', 'cotton', 'ore', 'ore'], stock: country, workers, time })) {
+    if (canSchedule({ counts, times: country.seconds, resources: ['land', 'cotton', 'ore', 'ore'], stock, workers, time })) {
       return { score, living: batchSize * counts[0], tech: batchSize * counts[2] };
     }
   }
